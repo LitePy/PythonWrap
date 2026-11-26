@@ -89,6 +89,25 @@ Published tasks carry the current request id. Pass `inherit_deadline=True` to `i
 when a task should stop within the caller's remaining budget; it is off by default
 because most queued tasks must continue after the request ends.
 
+What is propagated:
+
+- `x_request_id`: the publisher's bound request id. The worker binds it again, so the
+  task's log lines carry the same `request_id`. A header the caller sets explicitly is kept.
+  The task's log context has `request_id_inherited`: `True` when the header arrived,
+  `False` when the task was published outside a request.
+- `x_deadline_at` (only with `inherit_deadline=True`): the publisher's deadline as an
+  absolute wall-clock time. The worker runs the task under the smaller of that remaining
+  time and its own time limit; a deadline that has already passed gives a zero budget.
+
+Clock skew: the inherited deadline is compared with the worker's clock, so the hosts'
+clocks must be synchronised (NTP or the platform equivalent). A worker clock that runs
+ahead of the publisher's shortens the task's budget by the difference; one that runs
+behind lengthens it. python-wrap does not correct for skew. A few seconds of drift is a
+few seconds of budget, so keep it small relative to the deadlines you send.
+
+The header and budget behaviour is checked against a real Celery worker in
+`tests/test_celery_real_worker.py` (embedded solo-pool worker, in-memory broker).
+
 ### Retrying tasks with Celery and python-wrap together
 
 Keep the two retry layers apart: python-wrap's in-process `retry` handles short blips

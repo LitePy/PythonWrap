@@ -71,6 +71,9 @@ class TaskContext:
         """Copy the request id (and, if enabled, the absolute deadline) into task headers."""
         if headers is None:
             return
+        sender_app = getattr(sender, "app", None)
+        if sender_app is not None and sender_app is not self.app:
+            return
         import time
 
         from python_wrap.deadline import remaining
@@ -105,13 +108,17 @@ class TaskContext:
             if hard:
                 budget = max(hard - self.hard_margin, hard * 0.5)
         request = getattr(task, "request", None)
-        fields = {"task_id": task_id, "task_name": getattr(task, "name", None)}
-        inherited = getattr(request, "x_request_id", None)
+        fields: dict[str, Any] = {
+            "task_id": task_id,
+            "task_name": getattr(task, "name", None),
+        }
+        inherited = _header(request, "x_request_id")
+        fields["request_id_inherited"] = bool(inherited)
         if inherited:
             from python_wrap._integration import request_id
 
             fields["request_id"] = request_id(inherited)
-        deadline_at = getattr(request, "x_deadline_at", None)
+        deadline_at = _header(request, "x_deadline_at")
         if self.inherit_deadline and isinstance(deadline_at, (int, float)):
             import time
 
@@ -179,10 +186,17 @@ def install(
     The deadline is the soft time limit; with only a hard limit it is the hard limit minus
     ``hard_margin`` seconds (at least half of it), so cooperative code stops before the
     worker kills the task. Published tasks carry the request id in their headers and the
-    worker binds it again, so logs from the web request and the task join. With
+    worker binds it again, so logs from the web request and the task join; the bound
+    ``request_id_inherited`` field says whether the header arrived. With
     ``inherit_deadline=True`` the publisher's remaining deadline is sent too and the task
     runs under the smaller of it and its time limit (opt in: most tasks should outlive the
     request that queued them).
+
+    The inherited deadline is an absolute wall-clock time taken from the publisher's host,
+    so it is only as accurate as the clocks: a worker clock that runs ahead of the publisher
+    shortens the budget by the difference, and one that runs behind extends it. Keep the
+    hosts' clocks synchronised (NTP or the platform equivalent) before enabling it; the
+    skew is not corrected and a skew of a few seconds is a few seconds of budget.
 
     Fork-safe python-wrap components reset through their POSIX hooks automatically;
     this adapter never starts background loops or opens backend connections at import.
@@ -373,6 +387,18 @@ def shared_breaker(name: str, backend: Any, **options: Any) -> Any:
         raise ValueError("shared breakers need a stable, nonempty name")
     state = backend if hasattr(backend, "operate") else RedisBreakerState(backend)
     return CircuitBreaker(name=name, backend=state, **options)
+
+
+def _header(request: Any, name: str) -> Any:
+    """A propagated header from a task request.
+
+    Celery versions differ on where custom message headers appear: as attributes of the
+    request object, or only in its ``headers`` mapping. Check both.
+    """
+    value = getattr(request, name, None)
+    if value is None:
+        value = (getattr(request, "headers", None) or {}).get(name)
+    return value
 
 
 def _bound(args: tuple[Any, ...], what: str) -> Any:

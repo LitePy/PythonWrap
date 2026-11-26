@@ -1,0 +1,119 @@
+"""Context propagation from a publisher to a real Celery worker.
+
+Runs an embedded worker thread (``celery.contrib.testing.worker.start_worker``, solo pool)
+against an in-memory broker and result backend, so headers travel through the real
+message path. Skipped when Celery is not installed (CI installs it in the framework job).
+"""
+
+from __future__ import annotations
+
+import pytest
+
+celery = pytest.importorskip("celery", reason="needs the celery package")
+pytest.importorskip(
+    "celery.contrib.testing.worker", reason="celery.contrib.testing is not in this version"
+)
+
+from celery.contrib.testing.worker import start_worker  # noqa: E402
+
+from python_wrap.celery import _header, install  # noqa: E402
+from python_wrap.deadline import deadline, remaining  # noqa: E402
+from python_wrap.logs import current_log_context, log_context  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _restore_logging():
+    # Embedded workers reconfigure the root logger; put it back so later tests' log
+    # capture (caplog) keeps working.
+    import logging
+
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    yield
+    root.handlers[:] = handlers
+    root.setLevel(level)
+
+
+@pytest.fixture
+def app():
+    app = celery.Celery(
+        "pythonwrap-real-worker",
+        broker="memory://",
+        backend="cache+memory://",
+    )
+    app.conf.update(
+        task_always_eager=False,
+        worker_hijack_root_logger=False,
+        task_store_eager_result=True,
+    )
+
+    @app.task(name="pw.real.report", bind=True, shared=False)
+    def report(self):
+        return {
+            "log": current_log_context(),
+            "remaining": remaining(),
+            "header_request_id": _header(self.request, "x_request_id"),
+        }
+
+    app.finalize()
+    yield app
+    app.close()
+
+
+def _run(app, publish):
+    """Publish via ``publish()`` and wait for the result from an embedded worker."""
+    with start_worker(app, pool="solo", perform_ping_check=False, shutdown_timeout=20):
+        result = publish()
+        return result.get(timeout=20)
+
+
+def test_request_id_reaches_the_task(app):
+    handle = install(app)
+    try:
+        with log_context(request_id="req-real-1"):
+            data = _run(app, lambda: app.tasks["pw.real.report"].delay())
+    finally:
+        handle.close()
+    assert data["log"]["request_id"] == "req-real-1"
+    assert data["log"]["request_id_inherited"] is True
+    assert data["header_request_id"] == "req-real-1"
+
+
+def test_inherited_deadline_shortens_the_task_budget(app):
+    handle = install(app, inherit_deadline=True)
+    try:
+        with log_context(request_id="req-real-2"), deadline(5.0):
+            published_left = remaining()
+            data = _run(app, lambda: app.tasks["pw.real.report"].delay())
+    finally:
+        handle.close()
+    assert data["remaining"] is not None
+    assert data["remaining"] <= published_left + 1e-6
+    assert data["remaining"] > 0
+
+
+def test_no_deadline_inherited_by_default(app):
+    handle = install(app)
+    try:
+        with log_context(request_id="req-real-3"), deadline(5.0):
+            data = _run(app, lambda: app.tasks["pw.real.report"].delay())
+    finally:
+        handle.close()
+    assert data["log"]["request_id"] == "req-real-3"
+    assert data["remaining"] is None
+
+
+def test_explicit_header_is_not_overwritten(app):
+    handle = install(app)
+    try:
+        with log_context(request_id="req-outer"):
+            data = _run(
+                app,
+                lambda: app.tasks["pw.real.report"].apply_async(
+                    headers={"x_request_id": "explicit-id"}
+                ),
+            )
+    finally:
+        handle.close()
+    assert data["header_request_id"] == "explicit-id"
+    assert data["log"]["request_id"] == "explicit-id"
