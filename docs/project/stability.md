@@ -45,7 +45,7 @@ graduates to stable core by being added to the table above (and to the stability
 
 ### Graduation
 
-A provisional module graduates when all three hold:
+A provisional module graduates when all four hold:
 
 1. **Soak.** A multi-process soak (`benchmarks/soak.py --processes N --redis-url ...`)
    ran for at least an hour against the real backend with no leak, no stuck lease and
@@ -53,6 +53,9 @@ A provisional module graduates when all three hold:
 2. **Live CI.** Its backends run in CI against the real service (Redis, PostgreSQL,
    SQL Server through pymssql and pyodbc), not only against fakes.
 3. **One quiet minor release.** It went through one minor release with no breaking change.
+4. **No fake-only coverage.** No shared feature is covered by fakes only: each of its
+   scripts and shared code paths has at least one test against the real service. Every
+   Lua script must have a live test; `tests/test_stability.py` enforces this by name.
 
 | Module | Target | Status |
 | --- | --- | --- |

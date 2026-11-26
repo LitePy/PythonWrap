@@ -1239,7 +1239,7 @@ assert not llm_transient(APIStatusError(400, "content_policy_violation"))
 
 `llm_retry()` is a `retry` that retries only `llm_transient` errors. Waits double from
 1 s (plus up to 0.5 s jitter) unless the provider sent `Retry-After` or `retry-after-ms`;
-that wait is used exactly, capped at `max_delay` (60 s by default). A `RetryBudget`
+that wait is a lower bound, with up to 10% jitter added, capped at `max_delay` (60 s by default). A `RetryBudget`
 (20 % of calls plus 5 retries per second) keeps an outage from multiplying your traffic.
 
 `presets.llm_client(name)` bundles it into a `Policy`:
@@ -1276,7 +1276,7 @@ def complete(prompt: str) -> dict[str, object]:
 
 with fake_clock() as clock:
     complete("Summarise this")
-assert clock.sleeps == [2.0]  # the provider's Retry-After
+assert len(clock.sleeps) == 1 and 2.0 <= clock.sleeps[0] <= 2.2  # the provider's Retry-After, plus up to 10% jitter
 assert chat.explain().findings == ()
 ```
 
@@ -4420,7 +4420,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
 - `python_wrap.WebhookAlerter`: `WebhookAlerter(url: str, *, format: str = 'json', on: Iterable[str | CircuitState] = ('open',), cooldown: float = 300.0, timeout: float = 5.0, sender: Sender | None = None, include_recovery: bool = True, context: Mapping[str, Any] | None = None)`
   Post a chat message when a circuit breaker reaches a chosen state.
 - `python_wrap.__version__`
-  Constant: '0.4.0'
+  Constant: '0.4.1'
 - `python_wrap.ainvalidate_tags`: `ainvalidate_tags(*names: str, client: Any = None) -> None`
   `invalidate_tags` for ``redis.asyncio`` clients (amemoize with AsyncRedisStore).
 - `python_wrap.amap_iter`: `amap_iter(fn: Callable[[T], Awaitable[R]], items: Iterable[T] | AsyncIterable[T], *, limit: int, ordered: bool = True, return_exceptions: bool = False) -> AsyncGenerator[Any, None]`
@@ -4820,7 +4820,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
 - `python_wrap.decorators`
   Compatibility module: v0.1 imported everything from ``python_wrap.decorators``.
 - `python_wrap.decorators.__version__`
-  Constant: '0.4.0'
+  Constant: '0.4.1'
 - `python_wrap.devtools`
   Developer tools: deprecation warnings, mock data and decorator composition.
 - `python_wrap.django`
@@ -5134,7 +5134,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
 - `python_wrap.policies.RedisSource`: `RedisSource(client: Any, key: str = 'python-wrap:policies')`
   One Redis string key holding the JSON mapping, shared by every replica.
 - `python_wrap.policies.Watch`: `Watch(registry: PolicyRegistry, source: PolicySource, interval: float)`
-  A running `PolicyRegistry.watch`; ``stop()`` ends it. Does not survive a fork.
+  A running `PolicyRegistry.watch`; ``stop()`` ends it.
 - `python_wrap.policy.ROLES`
   Constant: ('observe', 'validate', 'fallback', 'cache', 'limiter', 'bulkhead', 'breaker', 'retry', 'timeout', 'guard')
 - `python_wrap.predicates`

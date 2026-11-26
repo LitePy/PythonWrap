@@ -62,7 +62,7 @@ chat = llm_client("docs-chat", spend=spend)(create)
 with fake_clock() as clock:
     reply = chat(model="any", messages=[{"role": "user", "content": "hello"}])
 assert reply.choices[0].message.content == "hi"
-assert clock.sleeps == [2.0]  # waited what the provider asked
+assert 2.0 <= clock.sleeps[0] <= 2.2  # waited what the provider asked, plus up to 10% jitter
 assert spend.spent().tokens == 40
 ```
 

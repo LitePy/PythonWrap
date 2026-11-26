@@ -10,6 +10,8 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 ## [Unreleased]
 
+## [0.4.1] - unreleased
+
 ### Security
 
 - Shared SQLite token windows now sample time after taking the writer lock and keep stored
@@ -24,6 +26,16 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 - LLM retry ownership is now limited to the task or thread that established it. A copied
   context in a new execution owner no longer suppresses that owner's retries, and stored
   retry scopes do not retain finished tasks.
+- A store error after a successful call no longer replaces the result: circuit breaker bookkeeping (sync and async) and shared bulkhead release are logged and the result is returned. `backend.error` is emitted with operation "success" or "release".
+- Redis and async Redis cache stores: key building and codec work now run outside the backend monitor. A key that cannot be encoded raises `TypeError` and does not count as a store outage. An entry that cannot be decoded is a miss with `cache.rejected(reason="decode")`.
+- `-0.0` and `0.0` now produce the same cache key. This changes the key of `-0.0` arguments only.
+- Half-open circuit rejections carry a positive `retry_after` (local: `min(max(recovery_timeout, 0.05), 1.0)`; shared: time to the trial deadline, at least 50 ms).
+- Every hinted wait (`Retry-After`, breaker hints, retry countdowns) gets up to 10% jitter on top and a 50 ms floor when the hint is 0. Exact hinted waits in tests change accordingly.
+
+### Added
+
+- `python_wrap._runtime.cache_key_of(value)` public helper.
+- The key encoder accepts subclasses of `str`, `int`, `float`, `bytes`, `tuple`, `list`, `dict` and `set`; named tuples (class-tagged); and an application hook `__cache_key__()`.
 
 ## [0.4.0] - 2026-11-26
 
@@ -173,13 +185,6 @@ shared stores written by other processes). Fixed:
   `configure(shared=...)`, also read by `PolicyRegistry`: breaker state, rate window, bulkhead
   lease and retry budget move to Redis, keyed by the preset name. `SharedBackends` overrides
   one layer. `RetryBudget(backend=...)` and `RedisRetryBudget` cap retries across a fleet.
-
-### Added
-
-- `on_backend_error="raise" | "local" | "allow"` on shared breakers, windows, quotas,
-  bulkheads and `RedisSource`, plus `configure(backend_errors=...)`, `retry_backend_after`,
-  the events `backend.error` / `backend.recovered`, and a `degraded` health status while a
-  fallback is active. `RedisStore`/`AsyncRedisStore` report through the same events.
 
 ## [0.4.0b1] - 2026-11-11
 

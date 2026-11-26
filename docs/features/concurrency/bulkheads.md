@@ -97,6 +97,9 @@ Waiting for a slot (the bulkhead `timeout`) runs on **real time**. `fast_mode()`
 !!! warning "Threads and event loops have separate limits"
     Sync callers share a `threading.BoundedSemaphore`; async callers use one `asyncio.Semaphore` per event loop (asyncio primitives cannot be shared across loops). So the cap applies separately to threads and to each loop. If one program uses both sides, give each side its own bulkhead. Never use `with bulkhead:` inside a coroutine: waiting for a slot there would block the event loop.
 
+!!! note "Release errors on shared bulkheads"
+    A `Bulkhead` with a shared `backend=` that fails to release its slot logs the error (`backend.error`, `operation="release"`) and returns the call's own result or exception. The slot expires at its TTL. See [shared limits](shared-limits.md#shared-bulkheads).
+
 !!! warning "A bulkhead inside a global limit can starve"
     Suppose `map_async(fetch, urls, limit=10)` calls a function that waits for a per-host `Bulkhead(2)`. A task holds one of the 10 global slots *while it queues for the bulkhead*. If most URLs hit the same host, ten tasks sit on global slots, two work and eight wait, so requests to every other host are blocked behind them (and with a `timeout` or `max_waiting` the waiters may be rejected instead). Two ways out:
 

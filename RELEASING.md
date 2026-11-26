@@ -32,7 +32,9 @@ was removed; revoke the token it used at <https://pypi.org/manage/account/token/
 1. **Version.** Set `__version__` in `src/python_wrap/__init__.py`. It is the only place
    the version lives. Use PEP 440 spelling: `0.3.0rc1`, `0.3.0`.
 2. **Changelog.** Move the `Unreleased` entries under `## [<version>] - <date>`. The
-   GitHub release notes are taken from this section.
+   GitHub release notes are taken from this section. Two checks before tagging:
+   - No `Unreleased` entry may describe code that is in the tag. Cut the section first.
+   - A final release differs from its last beta only by fixes. New features need a new beta.
 3. **Check locally.**
 
    ```bash
@@ -43,6 +45,7 @@ was removed; revoke the token it used at <https://pypi.org/manage/account/token/
    uv run mkdocs build --strict
    uv build && uvx twine check --strict dist/* && rm -rf dist
    python scripts/smoke_wheel.py   # wheel in a fresh venv: version, no deps, py.typed, CLIs
+   python scripts/check_release.py --tag   # duplicate changelog entries, empty Unreleased, classifier vs stability page
    ```
 
    The default `pytest` run includes the `tests/e2e/` happy-path scenarios.

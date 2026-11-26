@@ -80,7 +80,7 @@ def retries_and_refusals() -> None:
 
     with fake_clock() as clock:
         answer = ask("What is a circuit breaker?")
-        assert clock.sleeps == [3.0], clock.sleeps  # honoured Retry-After
+        assert len(clock.sleeps) == 1 and 3.0 <= clock.sleeps[0] <= 3.3, clock.sleeps  # Retry-After, plus up to 10% jitter
         provider.failures.append(ProviderError(400, "content_policy_violation"))
         try:
             ask("something the provider refuses")

@@ -73,7 +73,7 @@ The wait before attempt `n + 1` is `min(delay * backoff ** (n - 1), max_delay) +
 | `retry_if` | `None` | Extra predicate on the exception; retry only if it returns `True`. May be `async def` for async functions. |
 | `retry_if_result` | `None` | Predicate on the return value; `True` means "retry". The last value is returned when retries run out. May be `async def` for async functions. |
 | `on_retry` | `None` | Called with a `RetryState` before each wait. May be async for async functions. Ordinary hook errors are logged and swallowed. |
-| `delay_from` | `None` | Exception or rejected result → seconds or None: exact wait for this attempt (e.g. `Retry-After`). |
+| `delay_from` | `None` | Exception or rejected result → seconds or None: wait for this attempt, with jitter and a floor (e.g. `Retry-After`). |
 | `budget` | `None` | A `RetryBudget` shared with other retried code, so retries stay a fraction of traffic. |
 | `logger` | package logger | Logger or logger name for the per-retry message. |
 | `log_level` | `WARNING` | Level of the per-retry message; `None` disables it. |
@@ -270,7 +270,7 @@ assert stats is not None and stats.budget_exhausted > 0
 
 ## Honouring Retry-After
 
-Servers that answer 429 or 503 often say how long to wait. Pass `delay_from` a synchronous function that maps the exception or rejected result to a number of seconds, or to `None` to fall back to the normal backoff. A number is the exact wait for that attempt (no backoff, no jitter), still capped by `max_delay` and `max_time`.
+Servers that answer 429 or 503 often say how long to wait. Pass `delay_from` a synchronous function that maps the exception or rejected result to a number of seconds, or to `None` to fall back to the normal backoff. A number is the wait for that attempt, not backoff: the hint is a lower bound, and up to 10% jitter is added so callers rejected together do not return at the same instant. A hint of zero waits 50 ms. The wait is still capped by `max_delay` and `max_time`.
 
 `retry_after_header` reads `.retry_after` or a `Retry-After` header on the object itself or its `.response` (seconds or an HTTP-date). It never raises, so it works with returned responses and `httpx.HTTPStatusError`/`requests.HTTPError` without importing those clients. The example uses a stand-in exception with the same shape:
 
@@ -325,7 +325,7 @@ def request():
 
 with fake_clock() as clock:
     assert request().status_code == 200
-assert clock.sleeps == [7.0]
+assert len(clock.sleeps) == 1 and 7.0 <= clock.sleeps[0] <= 7.7  # hint + up to 10% jitter
 ```
 
 For APIs with a body field, use

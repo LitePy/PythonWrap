@@ -69,6 +69,18 @@ Unreleased on `main`; see the [CHANGELOG](https://github.com/LitePy/PythonWrap/b
 The [stable core](https://pythonwrap.readthedocs.io/en/latest/project/stability/) (retry,
 circuit breaker, timeout, policies, presets) is now frozen ahead of 1.0.
 
+## What is stable in 0.4
+
+The stable core is frozen: retry, circuit breaker, timeout and deadline, policies, presets,
+errors and events. It does not change incompatibly before 1.0.
+
+Provisional modules may change in a minor release. They are `shared`, `coordination`,
+`quotas`, `stores`, `http` and `celery` (target 0.5.0), and `async_cache`, `web`,
+`exporters` and `observability` (target 0.6.0). The newer integrations (dashboard, chaos,
+migrate and distributed backends) are provisional too. The full policy, graduation
+criteria and status table are in
+[`docs/project/stability.md`](https://github.com/LitePy/PythonWrap/blob/main/docs/project/stability.md).
+
 ## New in 0.4 (beta)
 
 | Need | API |

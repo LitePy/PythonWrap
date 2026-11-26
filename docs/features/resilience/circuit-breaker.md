@@ -44,6 +44,10 @@ assert call_api.breaker.state is CircuitState.CLOSED
 
 Only exceptions matching `on=` count as failures; others pass through uncounted. `half_open_max_calls` limits how many trial calls may run at once while half-open.
 
+A call rejected while half-open raises `CircuitOpenError` with a positive `retry_after`: between 0.05 and 1.0 seconds for a local breaker, so a rejected caller never retries at once. Admission errors still raise in `raise` mode.
+
+If the breaker's own bookkeeping fails after the wrapped function has returned, the error is logged and the function's result is returned. Bookkeeping errors never replace a result.
+
 ## Sharing one breaker
 
 `@circuit_breaker(...)` gives the function its own breaker, exposed as `wrapper.breaker`. To **share one breaker across several functions** (they all hit the same service), create a `CircuitBreaker` and use the instance as the decorator:

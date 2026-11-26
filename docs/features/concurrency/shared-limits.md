@@ -116,7 +116,9 @@ async def call_model():
 The lease-backed capacity is shared; `max_waiting` bounds the queue in **each process**.
 `active` and `waiting` report local calls, not a global monitor. Sync and async context
 managers work too. For shared async use `async with capacity` so release can await
-backend I/O. Lease expiry has the same [limits](leases-and-idempotency.md#redis-and-sql-backends)
+backend I/O. A release error is logged through `backend.error` with `operation="release"`
+and does not fail the call: the call's result or exception is kept, and the slot expires
+at its `ttl`. Lease expiry has the same [limits](leases-and-idempotency.md#redis-and-sql-backends)
 as a distributed lock; long external work must tolerate a lost lease.
 
 ## Async services

@@ -30,11 +30,47 @@ entries. Implicit pickle is deprecated; pass `signed_pickle_codec(secret)` or
 `json_codec()` from `python_wrap.stores`. `configure(cache_codec=(dumps, loads))`
 sets the default for both sync and async Redis stores. Entries are opaque tuples,
 so custom serializers must round-trip them. Invalid signatures are misses and emit
-`cache.rejected` before anything is unpickled.
+`cache.rejected` with `reason="signature"` before anything is unpickled.
 
-`fail_open=True` (the default) logs a backend error and treats a read as a miss or a
-write as a no-op. Set it to `False` when persistence is part of correctness, especially
-for [idempotency](../concurrency/leases-and-idempotency.md#idempotency).
+### Failure modes
+
+Redis and codec failures fall into three groups:
+
+| Situation | Result |
+| --- | --- |
+| Redis client error (connection, timeout, server error) | Store outage: `fail_open=True` logs `backend.error` and treats a read as a miss or a write as a no-op. `fail_open=False` raises. |
+| Key cannot be encoded (for example an unsupported argument type) | `TypeError` to the caller. Not a store outage: no `backend.error`, and `fail_open` does not apply. |
+| Stored value cannot be decoded | A miss, with `cache.rejected` and `reason="decode"`; `reason="signature"` for a bad signature. |
+| Value cannot be encoded by `dumps` | The error propagates to the caller. |
+
+Set `fail_open=False` when persistence is part of correctness, especially
+for [idempotency](../concurrency/leases-and-idempotency.md#idempotency). The
+async store (`AsyncRedisStore`) follows the same rules.
+
+### Cache keys
+
+Shared stores derive keys with the canonical encoder used by `memoize`. Plain
+values, their subclasses (for example a `str` subclass), named tuples
+(encoded with their class, so they never collide with a plain tuple) and `-0.0`/`0.0`
+(one key) are handled. For your own types, define `__cache_key__()` returning a value
+the encoder already accepts:
+
+```python
+from python_wrap._runtime import cache_key_of
+
+class Region:
+    def __init__(self, code: str, zone: int) -> None:
+        self.code, self.zone = code, zone
+
+    def __cache_key__(self) -> tuple[str, int]:
+        return (self.code, self.zone)
+
+assert cache_key_of(Region("eu", 2)) == cache_key_of(Region("eu", 2))
+```
+
+`cache_key_of` is available as `python_wrap._runtime.cache_key_of`. It is not part of the
+top-level public API. It raises `TypeError` for a value with no stable form, so you can
+check an argument type before relying on it in a shared store.
 
 `cache_info().currsize` is **None** for this adapter: statistics never scan Redis.
 `clear()` scans only the escaped namespace and deletes in bounded batches; clearing a

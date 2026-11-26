@@ -107,8 +107,12 @@ A shared store (`RedisStore`, `AsyncRedisStore`) and the `idempotent`/`single_in
 keys use a canonical encoding: dict items and set members are sorted, so the same
 arguments give the same key in every process whatever its `PYTHONHASHSEED` or insertion
 order. Plain data (None, bool, int, float, str, bytes, tuple, list, dict, set, frozenset),
-enums, dataclasses, `datetime` and `decimal` values, `UUID` and paths are supported. Any
-other object raises `TypeError` naming the argument; pass `key=` for it. Redis keys carry
+enums, dataclasses, `datetime` and `decimal` values, `UUID` and paths are supported. Subclasses
+of these base types encode like their base. Named tuples carry their class, so a named tuple and
+a plain tuple with the same items get different keys. An object with a `__cache_key__()` method
+is encoded through the value that method returns. `0.0` and `-0.0` share one key. Any
+other object raises `TypeError` naming the argument; pass `key=` for it. See
+[stores and credentials](stores-and-credentials.md#cache-keys) for the `cache_key_of` helper. Redis keys carry
 a `k2:` format marker, so entries written by 0.4.0b1 are never misread and simply expire
 (`clear()` still removes them). `doctor` reports PW022 for a cached function with a shared
 store and no `key=` whose parameters are dicts, sets or unannotated.

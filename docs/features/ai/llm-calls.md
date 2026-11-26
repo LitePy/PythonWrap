@@ -59,7 +59,7 @@ assert not llm_transient(APIStatusError(400, "content_policy_violation"))
 
 `llm_retry()` is a `retry` that retries only `llm_transient` errors. Waits double from
 1 s (plus up to 0.5 s jitter) unless the provider sent `Retry-After` or `retry-after-ms`;
-that wait is used exactly, capped at `max_delay` (60 s by default). A `RetryBudget`
+that wait is a lower bound, with up to 10% jitter added, capped at `max_delay` (60 s by default). A `RetryBudget`
 (20 % of calls plus 5 retries per second) keeps an outage from multiplying your traffic.
 
 `presets.llm_client(name)` bundles it into a `Policy`:
@@ -96,7 +96,7 @@ def complete(prompt: str) -> dict[str, object]:
 
 with fake_clock() as clock:
     complete("Summarise this")
-assert clock.sleeps == [2.0]  # the provider's Retry-After
+assert len(clock.sleeps) == 1 and 2.0 <= clock.sleeps[0] <= 2.2  # the provider's Retry-After, plus up to 10% jitter
 assert chat.explain().findings == ()
 ```
 

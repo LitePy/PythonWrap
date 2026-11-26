@@ -49,6 +49,9 @@ Behaviour matches `RedisBreakerState`: generation fencing so late results from b
 a cap on concurrent half-open trial calls, a trial deadline of `max(1s, recovery_timeout)` so a crashed probe cannot
 hold the slot, an optional failure `window`, and the totals in `.stats`.
 
+A call rejected while half-open carries a `retry_after` equal to the time until the trial deadline, and at least 50 ms.
+As with local breakers, a bookkeeping error after the wrapped call has returned is logged and the call's result is returned.
+
 Notes:
 
 - Create the object in each process (or let it reconnect after fork: connections are reopened automatically when the
