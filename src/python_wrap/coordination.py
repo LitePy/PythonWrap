@@ -181,8 +181,19 @@ class _SQLLock:
         self._pid = os.getpid()
 
     def _process(self) -> None:
-        if os.getpid() != self._pid:
+        if os.getpid() == self._pid:
+            return
+        dispose = getattr(self.engine, "dispose", None)
+        if dispose is None:
             raise RuntimeError("create SQL lock engines and backends after fork")
+        with self._lock:
+            if os.getpid() == self._pid:
+                return
+            # Connections opened before the fork belong to the parent: forget them
+            # without closing, and discard pooled sockets the child must not reuse.
+            self._connections = {}
+            dispose(close=False)
+            self._pid = os.getpid()
 
     def _resource(self, key: str) -> Any:
         if self.dialect == "postgresql":
@@ -379,7 +390,7 @@ class Lease:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._task: asyncio.Task[None] | None = None
-        self._lifecycle = threading.Lock()
+        self._lifecycle = _fork.ForkSafeLock()
         self._entering = self._active = self._finished = False
         self._pid = os.getpid()
 

@@ -25,7 +25,6 @@ import inspect
 import json
 import math
 import re
-import threading
 import warnings
 from collections.abc import (
     AsyncGenerator,
@@ -40,7 +39,7 @@ from collections.abc import (
 )
 from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast
 
-from python_wrap import _core
+from python_wrap import _core, _fork
 from python_wrap.errors import PythonWrapError
 from python_wrap.llm import (
     Budget,
@@ -1265,7 +1264,7 @@ class CacheGuard:
             raise ValueError(f"min_prompt_tokens must be >= 0, got {min_prompt_tokens!r}")
         self.min_calls, self.min_hit_rate = min_calls, min_hit_rate
         self.min_prompt_tokens, self.name, self.warn = min_prompt_tokens, name, warn
-        self._lock = threading.Lock()
+        self._lock = _fork.ForkSafeLock()
         self.reset()
 
     def reset(self) -> None:

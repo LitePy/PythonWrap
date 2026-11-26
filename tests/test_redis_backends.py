@@ -440,3 +440,27 @@ def test_redis_tags_and_stampede_lease_across_wrappers(redis_client):
     assert calls == ["a1"]
     invalidate_tags("sku:a1", client=redis_client)
     assert workers[3]("a1") == 2
+
+
+def test_redis_half_open_rejection_has_positive_wait(redis_client):
+    """A caller rejected while the single trial slot is in use must not get a zero wait."""
+    breaker = CircuitBreaker(
+        name="g10-half-open",
+        failure_threshold=1,
+        recovery_timeout=0.2,
+        half_open_max_calls=1,
+        backend=RedisBreakerState(redis_client, state_ttl=0),
+    )
+
+    def boom() -> None:
+        raise ConnectionError("boom")
+
+    with pytest.raises(ConnectionError):
+        breaker.call(boom)  # opens the breaker
+    time.sleep(0.3)  # recovery elapsed: the next admission is the half-open trial
+    generation, trial = breaker._acquire()
+    assert trial is True
+    with pytest.raises(CircuitOpenError) as rejected:
+        breaker._acquire()  # the only trial slot is in use
+    assert rejected.value.retry_after > 0
+    breaker._release(generation, trial)

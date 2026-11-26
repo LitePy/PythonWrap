@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import threading
 import time
 from collections.abc import Mapping
 from typing import Any
 
-from python_wrap import _core
+from python_wrap import _core, _fork
 from python_wrap.agents import (
     EffectConflict,
     EffectUnknown,
@@ -98,7 +97,7 @@ class UsageBridge:
         self.budget = budget
         self.model = model
         self._last = (0, 0)
-        self._lock = threading.Lock()
+        self._lock = _fork.ForkSafeLock()
 
     def add(self, tokens_in: int, tokens_out: int, model: str | None = None) -> Any:
         """Add a known amount (one model response)."""
@@ -211,7 +210,7 @@ class CallCounter:
                 raise ValueError(f"{label} must be a positive integer or None")
         self.max_tool_calls = max_tool_calls
         self.max_repeats = max_repeats
-        self._lock = threading.Lock()
+        self._lock = _fork.ForkSafeLock()
         self.calls = 0
         self._seen: dict[tuple[str, str | None], int] = {}
 

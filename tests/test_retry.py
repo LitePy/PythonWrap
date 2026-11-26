@@ -401,7 +401,8 @@ def test_delay_from_bad_values_use_backoff(fake_clock: FakeClock) -> None:
     retry(Flaky(1), delay=3, delay_from=lambda e: float("nan"))()
     retry(Flaky(1), delay=4, delay_from=lambda e: "x")()  # type: ignore[arg-type,return-value]
     retry(Flaky(1), delay_from=lambda e: -5)()
-    assert fake_clock.sleeps == [2, 3, 4, 0.0]
+    # A hint of zero (here clamped from -5) waits the 50 ms floor, never a tight loop.
+    assert fake_clock.sleeps == [2, 3, 4, 0.05]
 
 
 def test_retry_after_recipe(fake_clock: FakeClock) -> None:

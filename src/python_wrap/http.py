@@ -1,5 +1,7 @@
 """HTTP client integration: retry policy, httpx transports, requests adapter, generic decorator.
 
+Provisional: may change in a minor release; target 0.5.0.
+
 Everything here is duck-typed or imports its third-party library lazily, so
 ``python_wrap`` keeps zero runtime dependencies. The decision logic lives in two pure
 helpers, `should_retry` and `retry_delay`, which every integration shares.
@@ -15,12 +17,11 @@ from __future__ import annotations
 import contextlib
 import importlib
 import logging
-import threading
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from python_wrap import _core
+from python_wrap import _core, _fork
 from python_wrap.deadline import remaining as _deadline_remaining
 from python_wrap.retry import RetryBudget, _compute_delay, http_status, retry, retry_after_header
 
@@ -241,7 +242,11 @@ def retry_delay(
     if policy.respect_retry_after:
         hinted = retry_after_header(response_or_exc)
         if hinted is not None:
-            return None if hinted > policy.max_retry_after else hinted
+            if hinted > policy.max_retry_after:
+                return None
+            from python_wrap.retry import _hinted
+
+            return _hinted(hinted, policy.max_retry_after)
     return _compute_delay(
         max(attempt, 1), policy.delay, policy.backoff, policy.max_delay, policy.jitter
     )
@@ -350,7 +355,7 @@ class HttpPolicy:
         default_factory=dict, init=False, repr=False, compare=False
     )
     _blocked: dict[str, float] = field(default_factory=dict, init=False, repr=False, compare=False)
-    _lock: Any = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
+    _lock: Any = field(default_factory=_fork.ForkSafeLock, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         for name in ("connect_timeout", "read_timeout"):

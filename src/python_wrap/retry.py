@@ -575,6 +575,20 @@ _NEVER_RETRY = (
 HINT_CEILING = 600.0
 
 
+#: Floor for a hint of exactly zero (a half-open breaker or ``Retry-After: 0``), so a
+#: rejected caller never retries in a tight loop.
+HINT_FLOOR = 0.05
+#: Proportional jitter added on top of a hinted wait. The hint stays a lower bound, so
+#: callers rejected together spread out instead of returning in the same instant.
+HINT_JITTER = 0.1
+
+
+def _hinted(hint: float, ceiling: float) -> float:
+    """Apply the hint floor and jitter to a server or breaker hint, capped at ``ceiling``."""
+    base = hint if hint > 0 else HINT_FLOOR
+    return min(base * (1 + random.uniform(0, HINT_JITTER)), ceiling)
+
+
 def _parse_hint(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return None
@@ -730,7 +744,7 @@ class _Engine:
                     )
                 hint = None
             if hint is not None:
-                return min(hint, HINT_CEILING if self.max_delay is None else self.max_delay)
+                return _hinted(hint, HINT_CEILING if self.max_delay is None else self.max_delay)
         if self.delays is not None:
             delay = self.delays[min(attempt - 1, len(self.delays) - 1)]
             return _compute_delay(1, delay, 1.0, self.max_delay, self.jitter)

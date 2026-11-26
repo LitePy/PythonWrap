@@ -586,9 +586,10 @@ class CircuitBreaker:
                 )
             elif self._state is CircuitState.HALF_OPEN:
                 if self._trials >= self.half_open_max_calls:
+                    # A zero hint would make rejected callers retry at once.
                     error = CircuitOpenError(
                         f"circuit {self.name} is half-open and its trial calls are in use",
-                        retry_after=0.0,
+                        retry_after=min(max(self.recovery_timeout, 0.05), 1.0),
                     )
                 else:
                     self._trials += 1
@@ -742,7 +743,11 @@ class CircuitBreaker:
             except Exception:
                 self._log.exception("circuit outcome bookkeeping failed; preserving original error")
             raise
-        self._success(generation, trial, self._slow(started))
+        # The call already happened: a bookkeeping failure must never replace its result.
+        try:
+            self._success(generation, trial, self._slow(started))
+        except Exception:
+            self._log.exception("circuit outcome bookkeeping failed; returning the result")
         return result
 
     async def _acall(self, func: Callable[..., Any], args: Any, kwargs: Any) -> Any:
@@ -792,9 +797,16 @@ class CircuitBreaker:
             if cancelled:
                 raise asyncio.CancelledError
             if error is not None:
-                raise error
+                # The call already happened: log, never replace its result.
+                self._log.error(
+                    "circuit outcome bookkeeping failed; returning the result",
+                    exc_info=(type(error), error, error.__traceback__),
+                )
         else:
-            self._success(generation, trial, slow)
+            try:
+                self._success(generation, trial, slow)
+            except Exception:
+                self._log.exception("circuit outcome bookkeeping failed; returning the result")
         return result
 
     def __call__(self, func: F) -> F:

@@ -8,6 +8,7 @@ it is never a test to "fix" by editing the expectation alone.
 from __future__ import annotations
 
 import inspect
+import re
 
 import pytest
 
@@ -129,3 +130,34 @@ def test_shared_backend_key_formats_are_frozen():
     table = SqlResultStore.ddl("postgresql")[0]
     for column in ("idem_key", "status", "owner", "result", "expires_at"):
         assert column in table
+
+
+_LIVE_TEST_FILES = ("tests/test_redis_backends.py", "tests/test_redis_scripts_live.py")
+
+
+def _module_lua_scripts() -> list[str]:
+    """Names of module-level triple-quoted Lua scripts (``redis.call`` in the body)."""
+    import re
+    from pathlib import Path
+
+    src = Path(python_wrap.__file__).parent
+    pattern = re.compile(r'^([A-Za-z_]\w*) = """(.*?)"""', re.MULTILINE | re.DOTALL)
+    names: list[str] = []
+    for path in sorted(src.glob("*.py")):
+        for match in pattern.finditer(path.read_text(encoding="utf-8")):
+            if "redis.call(" in match.group(2):
+                names.append(match.group(1))
+    return names
+
+
+def test_every_lua_script_has_a_live_test():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    live = "\n".join((root / name).read_text(encoding="utf-8") for name in _LIVE_TEST_FILES)
+    scripts = _module_lua_scripts()
+    # The known scripts must all be found; a silent miss would hide a new one.
+    for known in ("_BREAKER", "_BUDGET", "_WINDOW", "_LEASE", "_LUA_STEP", "_REDIS_ADD"):
+        assert known in scripts, known
+    missing = [name for name in scripts if not re.search(rf"\b{name}\b", live)]
+    assert not missing, f"Lua scripts without a live test: {missing}"

@@ -235,35 +235,43 @@ class AsyncRedisStore:
     async def get(self, key: Hashable, /) -> Any | None:
         """Return a decoded entry, or None on a miss."""
 
-        async def read() -> Any:
-            value = await self.client.get(self._key(key))
-            if value is None:
-                return None
-            try:
-                return self.loads(value)
-            except InvalidSignature:
-                _core.emit("cache.rejected", self.prefix, reason="signature")
-                return None
+        # Key building and codec work stay outside the backend monitor (see RedisStore.get).
+        name = self._key(key)
 
-        return await self._run(read)
+        async def read() -> Any:
+            return await self.client.get(name)
+
+        value = await self._run(read)
+        if value is None:
+            return None
+        try:
+            return self.loads(value)
+        except InvalidSignature:
+            _core.emit("cache.rejected", self.prefix, reason="signature")
+        except Exception:
+            _core.emit("cache.rejected", self.prefix, reason="decode")
+        return None
 
     async def set(self, key: Hashable, entry: Any, ttl: float | None, /) -> None:
         """Store an entry with millisecond TTL precision."""
         if ttl is not None and ttl <= 0:
             await self.delete(key)
             return
+        name = self._key(key)
+        payload = self.dumps(entry)
         options = {} if ttl is None else {"px": max(1, math.ceil(ttl * 1000))}
 
         async def write() -> None:
-            await self.client.set(self._key(key), self.dumps(entry), **options)
+            await self.client.set(name, payload, **options)
 
         await self._run(write)
 
     async def delete(self, key: Hashable, /) -> bool:
         """Delete one entry; report whether it existed."""
+        name = self._key(key)
 
         async def remove() -> Any:
-            return await self.client.delete(self._key(key))
+            return await self.client.delete(name)
 
         return bool(await self._run(remove, False))
 

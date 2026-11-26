@@ -1,4 +1,7 @@
-"""Optional Redis cache adapter. The caller supplies a client; redis is not imported."""
+"""Optional Redis cache adapter. The caller supplies a client; redis is not imported.
+
+Provisional: may change in a minor release; target 0.5.0.
+"""
 
 from __future__ import annotations
 
@@ -116,31 +119,36 @@ class RedisStore:
     def get(self, key: Hashable, /) -> Any:
         """Return a decoded entry, or None on a miss."""
 
-        def read() -> Any:
-            value = self.client.get(self._key(key))
-            if value is None:
-                return None
-            try:
-                return self.loads(value)
-            except InvalidSignature:
-                from python_wrap import _core
+        # Key building and codec work stay outside the backend monitor: a bad key or
+        # a value that cannot be encoded is a caller error, not a store outage.
+        name = self._key(key)
+        value = self._run(lambda: self.client.get(name))
+        if value is None:
+            return None
+        from python_wrap import _core
 
-                _core.emit("cache.rejected", self.prefix, reason="signature")
-                return None
-
-        return self._run(read)
+        try:
+            return self.loads(value)
+        except InvalidSignature:
+            _core.emit("cache.rejected", self.prefix, reason="signature")
+        except Exception:
+            _core.emit("cache.rejected", self.prefix, reason="decode")
+        return None
 
     def set(self, key: Hashable, entry: Any, ttl: float | None, /) -> None:
         """Store an entry with millisecond TTL precision."""
         if ttl is not None and ttl <= 0:
             self.delete(key)
             return
+        name = self._key(key)
+        payload = self.dumps(entry)
         options = {} if ttl is None else {"px": max(1, math.ceil(ttl * 1000))}
-        self._run(lambda: self.client.set(self._key(key), self.dumps(entry), **options))
+        self._run(lambda: self.client.set(name, payload, **options))
 
     def delete(self, key: Hashable, /) -> bool:
         """Delete one entry; report whether it existed."""
-        return bool(self._run(lambda: self.client.delete(self._key(key)), False))
+        name = self._key(key)
+        return bool(self._run(lambda: self.client.delete(name), False))
 
     def clear(self) -> None:
         """Delete this namespace, in batches, using UNLINK where supported."""

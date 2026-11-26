@@ -550,9 +550,10 @@ def test_retry_after_garbage_and_odd_values_are_ignored() -> None:
 
 
 def test_retry_after_negative_and_past_date_mean_retry_now() -> None:
-    assert retry_delay(Response(503, {"Retry-After": "-5"}), 1) == 0.0
+    # "now" is the 50 ms floor: a zero hint never produces a tight retry loop.
+    assert retry_delay(Response(503, {"Retry-After": "-5"}), 1) == 0.05
     past = "Wed, 21 Oct 2015 07:28:00 GMT"
-    assert retry_delay(Response(503, {"Retry-After": past}), 1) == 0.0
+    assert retry_delay(Response(503, {"Retry-After": past}), 1) == 0.05
 
 
 def test_retry_after_header_is_case_insensitive_and_json_fallback_survives_garbage() -> None:

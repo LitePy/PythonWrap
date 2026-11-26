@@ -1,4 +1,7 @@
-"""Atomic Redis rate windows and explicit run budgets."""
+"""Atomic Redis rate windows and explicit run budgets.
+
+Provisional: may change in a minor release; target 0.5.0.
+"""
 
 from __future__ import annotations
 

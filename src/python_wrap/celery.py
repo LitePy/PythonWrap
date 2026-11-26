@@ -1,5 +1,7 @@
 """Celery integration: task context, Celery-aware retry countdowns and shared breakers.
 
+Provisional: may change in a minor release; target 0.5.0.
+
 Imported only when used; Celery itself is never imported at module level.
 
 Two layers of retry exist in a Celery app: python-wrap's in-process `retry` (fast, a
@@ -247,7 +249,7 @@ def retry_countdown(
         assert retry_countdown(task, CircuitOpenError("open", retry_after=42)) == 42
         ```
     """
-    from python_wrap.retry import _compute_delay, _validate, retry_after_header
+    from python_wrap.retry import _compute_delay, _hinted, _validate, retry_after_header
 
     _validate(1, delay, backoff, max_delay, jitter)
     if delays is not None and not delays:
@@ -255,7 +257,7 @@ def retry_countdown(
     if respect_retry_after and exc is not None:
         hinted = retry_after_header(exc)
         if hinted is not None:
-            return min(hinted, max_delay)
+            return _hinted(hinted, max_delay)
     retries = int(getattr(getattr(task, "request", None), "retries", 0) or 0)
     if delays is not None:
         base = float(delays[min(retries, len(delays) - 1)])

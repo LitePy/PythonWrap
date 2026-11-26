@@ -29,13 +29,12 @@ import math
 import os
 import re
 import sqlite3
-import threading
 from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
 
-from python_wrap import _core
+from python_wrap import _core, _fork
 
 __all__ = [
     "AsyncRedisTokenWindow",
@@ -321,7 +320,7 @@ class SharedTokenWindow:
         self.name = name
         self.fail_open = fail_open
         self._fallback: _State | None = None
-        self._flock = threading.Lock()
+        self._flock = _fork.ForkSafeLock()
 
     # -- storage hook ------------------------------------------------------------
     def _transact(self, op: str, a: float, b: float, capacity: float, rate: float) -> float:
@@ -417,7 +416,7 @@ class _SQLiteFile:
         self.timeout = timeout
         self._schema = schema
         self._prepared = False
-        self._plock = threading.Lock()
+        self._plock = _fork.ForkSafeLock()
 
     @contextlib.contextmanager
     def connection(self) -> Iterator[sqlite3.Connection]:

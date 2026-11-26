@@ -13,6 +13,7 @@ import builtins
 import json
 import os
 import threading
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Protocol, TypeVar, cast
@@ -80,21 +81,61 @@ class RedisSource:
 
 
 class Watch:
-    """A running `PolicyRegistry.watch`; ``stop()`` ends it. Does not survive a fork."""
+    """A running `PolicyRegistry.watch`; ``stop()`` ends it.
+
+    The poll thread is not inherited by a forked child. The child starts its own on
+    first policy resolution (`ensure_running`); `alive` reports False until then.
+    """
 
     def __init__(self, registry: PolicyRegistry, source: PolicySource, interval: float):
         self.registry, self.source, self.interval = registry, source, interval
         self._stop = threading.Event()
         self._last: str | None = None
+        self._last_ok: float | None = None
+        self._pid = os.getpid()
+        self._thread: threading.Thread | None = None
         self.poll()  # the first read happens now, so a broken source fails loudly
-        self._thread = threading.Thread(target=self._run, daemon=True, name="python-wrap-policies")
+        self._start()
+
+    def _start(self) -> None:
+        self._thread = threading.Thread(
+            target=self._run, args=(self._stop,), daemon=True, name="python-wrap-policies"
+        )
         self._thread.start()
+
+    @property
+    def alive(self) -> bool:
+        """True when this process has a running poll thread for this watch."""
+        thread = self._thread
+        return thread is not None and self._pid == os.getpid() and thread.is_alive()
+
+    @property
+    def pid(self) -> int:
+        """The process that owns the current poll thread."""
+        return self._pid
+
+    @property
+    def seconds_since_poll(self) -> float | None:
+        """Seconds since the last successful read of the source, None before one."""
+        if self._last_ok is None:
+            return None
+        return time.monotonic() - self._last_ok
+
+    def ensure_running(self) -> None:
+        """Start a fresh poll thread when called from a process that did not create it."""
+        if os.getpid() == self._pid or self._stop.is_set():
+            return
+        self._stop = threading.Event()
+        self._last = None
+        self._pid = os.getpid()
+        self._start()
 
     def poll(self) -> bool:
         """Read the source once; apply it if it changed. True when a change was applied."""
         try:
             mapping = self.source.read()
             text = json.dumps(mapping, sort_keys=True, default=repr)
+            self._last_ok = time.monotonic()
             if text == self._last:
                 return False
             self.registry.load_from_mapping(mapping)
@@ -105,13 +146,15 @@ class Watch:
         self._last = text
         return True
 
-    def _run(self) -> None:
-        while not self._stop.wait(self.interval):
+    def _run(self, stop: threading.Event) -> None:
+        while not stop.wait(self.interval):
             self.poll()
 
     def stop(self) -> None:
         self._stop.set()
-        self._thread.join(timeout=self.interval + 1)
+        thread = self._thread
+        if thread is not None and self._pid == os.getpid():
+            thread.join(timeout=self.interval + 1)
 
 
 class PolicyRegistry:
@@ -128,6 +171,8 @@ class PolicyRegistry:
         self._settings: dict[str, dict[str, Any]] = {}
         self._versions: dict[str, int] = {}
         self._compiled: dict[str, Policy] = {}
+        self._watches: list[Watch] = []
+        self._watch_pid = os.getpid()
         self._exceptions: dict[str, type[BaseException]] = {
             f"builtins.{name}": value
             for name, value in vars(builtins).items()
@@ -186,6 +231,12 @@ class PolicyRegistry:
             return [self._resolve(None, item) for item in value]
         return value
 
+    def _restart_watches(self) -> None:
+        """Let each watch restart its poll thread in a forked child (once per child)."""
+        self._watch_pid = os.getpid()
+        for watch in list(self._watches):
+            watch.ensure_running()
+
     def watch(self, source: PolicySource, interval: float = 30) -> Watch:
         """Poll ``source`` every ``interval`` seconds and apply each changed mapping.
 
@@ -197,7 +248,9 @@ class PolicyRegistry:
         """
         if interval <= 0:
             raise ValueError("interval must be positive")
-        return Watch(self, source, interval)
+        watch = Watch(self, source, interval)
+        self._watches.append(watch)
+        return watch
 
     def register(self, name: str, **settings: Any) -> None:
         """Atomically replace one named policy after validating its full configuration."""
@@ -337,6 +390,8 @@ class PolicyRegistry:
 
             def resolve() -> Any:
                 nonlocal version, compiled
+                if self._watch_pid != os.getpid():
+                    self._restart_watches()
                 with self._lock:
                     if name not in self._settings:
                         raise KeyError(f"policy {name!r} is not registered")
@@ -385,12 +440,23 @@ resilient = policies.resilient
 _health_registered = False
 
 
+def _health_report() -> dict[str, Any]:
+    watches = [
+        {
+            "alive": watch.alive,
+            "pid": watch.pid,
+            "interval": watch.interval,
+            "seconds_since_poll": watch.seconds_since_poll,
+        }
+        for watch in list(policies._watches)
+    ]
+    return {"healthy": True, "generations": dict(policies._versions), "watches": watches}
+
+
 def _register_health() -> None:
-    """Report each named policy's generation in `python_wrap.health.health.report()`."""
+    """Report policy generations and watches in `python_wrap.health.health.report()`."""
     global _health_registered
     from python_wrap.health import health
 
     _health_registered = True
-    health.register_check(
-        "policies", lambda: {"healthy": True, "generations": dict(policies._versions)}
-    )
+    health.register_check("policies", _health_report)

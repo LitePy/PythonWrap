@@ -541,7 +541,7 @@ _tag_clients: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionar
 _async_tag_clients: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
 _tag_store_owners: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
 _async_tag_store_owners: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
-_tag_registry_lock = threading.RLock()
+_tag_registry_lock = _fork.ForkSafeRLock()
 
 
 def _register_tag_client(

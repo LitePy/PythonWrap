@@ -1,4 +1,7 @@
-"""Redis coordination backends for circuit breakers and bulkheads."""
+"""Redis coordination backends for circuit breakers and bulkheads.
+
+Provisional: may change in a minor release; target 0.5.0.
+"""
 
 from __future__ import annotations
 
@@ -78,7 +81,10 @@ else
     redis.call('HSET',KEYS[1],'trial_deadline',now+math.max(1000,reset)) end
   end
   if state=='open' or (state=='half_open' and trials>=halfmax) then
-   admitted=0; wait=math.max(0,opened+reset-now)
+   admitted=0
+   if state=='half_open' then
+    wait=math.max(50,tonumber(redis.call('HGET',KEYS[1],'trial_deadline') or '0')-now)
+   else wait=math.max(0,opened+reset-now) end
    redis.call('HINCRBY',KEYS[1],'total_rejected',1)
   elseif state=='half_open' then trial=1; trials=trials+1 end
  elseif (op=='success' or op=='failure' or op=='neutral') and tonumber(ARGV[7])==gen then
@@ -543,7 +549,12 @@ class SharedBulkhead:
         self._stack.set(stack[:-1])
         try:
             if lease is not None:
-                lease.__exit__(typ, exc, tb)
+                try:
+                    lease.__exit__(typ, exc, tb)
+                except Exception as error:
+                    # The protected call already finished; a failed release must not replace
+                    # its result or error. The slot expires by its TTL.
+                    self._monitor.failed(error, "release")
         finally:
             with self._lock:
                 self._active -= 1
@@ -580,7 +591,12 @@ class SharedBulkhead:
         self._stack.set(stack[:-1])
         try:
             if lease is not None:
-                await lease.__aexit__(typ, exc, tb)
+                try:
+                    await lease.__aexit__(typ, exc, tb)
+                except Exception as error:
+                    # The protected call already finished; a failed release must not replace
+                    # its result or error. The slot expires by its TTL.
+                    self._monitor.failed(error, "release")
         finally:
             with self._lock:
                 self._active -= 1
