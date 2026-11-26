@@ -87,7 +87,7 @@ Decorated functions pickle by reference, so the rules are those of plain functio
 
 With default backends, each worker has its own cache, rate limiter, circuit breaker,
 bulkhead and counters. A pool-wide limit requires an explicitly shared backend; `python -m python_wrap doctor --multiprocess` (PW012) lists the layers that lack one. Forked
-workers also need the [documented child-reset lifecycle](migration-0.3.md#forked-workers). `CircuitBreaker`, `RateLimiter`, `Bulkhead`, `RetryBudget`, `Transaction`, `Policy` and `testing.FakeClock` raise `TypeError` when pickled or copied. A `cached_property` value is not pickled with its instance and is computed again after unpickling. See [Process pools and pickling](../get-started/async-and-methods.md#process-pools-and-pickling).
+workers also need the [documented child-reset lifecycle](migration-0.3.md#forked-workers) for in-process state. Policy watches and SQL lock backends restart on their own in a forked child. `CircuitBreaker`, `RateLimiter`, `Bulkhead`, `RetryBudget`, `Transaction`, `Policy` and `testing.FakeClock` raise `TypeError` when pickled or copied. A `cached_property` value is not pickled with its instance and is computed again after unpickling. See [Process pools and pickling](../get-started/async-and-methods.md#process-pools-and-pickling).
 
 ## Optional distributed coordination
 

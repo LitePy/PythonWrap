@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType, TracebackType
 from typing import Any, ParamSpec, Protocol, TypeVar, cast, overload
 
-from python_wrap import _core
+from python_wrap import _core, _fork
 from python_wrap._runtime import seconds as _parse_seconds
 from python_wrap.errors import PythonWrapError, TimeoutExpired
 from python_wrap.timeouts import CancelToken, _current_token
@@ -404,7 +404,7 @@ class AgentRun:
         self.token = CancelToken(
             f"agent run {run_id}", guard.max_seconds or 0.0, _current_token.get()
         )
-        self._lock = threading.Lock()
+        self._lock = _fork.ForkSafeLock()
         self._steps = 0
         self._history: list[Step] = []
         self._counts: dict[tuple[str, str, str], int] = {}
@@ -1012,7 +1012,7 @@ class MemoryEffectStore:
             raise ValueError("max_entries must be a positive integer")
         self.max_entries = max_entries
         self._data: dict[str, tuple[EffectRecord, float]] = {}
-        self._lock = threading.Lock()
+        self._lock = _fork.ForkSafeLock()
 
     def __len__(self) -> int:
         with self._lock:
@@ -1097,7 +1097,7 @@ class SQLiteEffectStore:
 
         self.path = os.fspath(path)
         self.dumps, self.loads, self.timeout = dumps, loads, timeout
-        self._lock = threading.Lock()
+        self._lock = _fork.ForkSafeLock()
         self._conn: Any = None
         self._pid = 0
         with self._lock:
@@ -1374,7 +1374,7 @@ class EffectLedger:
             raise ValueError("poll must be positive")
         self.poll = poll
         self.name = name
-        self._lock = threading.Lock()
+        self._lock = _fork.ForkSafeLock()
         self._events: dict[str, threading.Event] = {}
         self._orphans: set[str] = set()
         self._local_store = isinstance(self.store, MemoryEffectStore)
@@ -2370,7 +2370,7 @@ class ToolRegistry:
         self.policy = policy
         self.guard = guard
         self._tools: dict[str, Callable[..., Any]] = {}
-        self._lock = threading.Lock()
+        self._lock = _fork.ForkSafeLock()
         for func in tools:
             self.add(func)
 

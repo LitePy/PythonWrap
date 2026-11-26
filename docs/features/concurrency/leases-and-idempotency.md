@@ -74,7 +74,11 @@ exposes that behavior for function calls.
 `PgAdvisoryLock(engine)` and `SqlAppLock(engine)` accept a SQLAlchemy engine and hold a
 dedicated session connection while the lease is held. SQL session locks last for the
 session rather than a wall-clock TTL. Capacity must be one. Create engines and SQL
-lock backends after fork; inherited SQL backends reject use. Use client/database
+lock backends before a fork (for example at import time in a preloading server). In a
+forked child, the backend forgets the parent's connections without closing them, disposes
+the inherited engine without closing its shared sockets, and then works normally. A lease
+the parent holds stays with the parent: the child's `release` for that token returns
+`False`. An engine without `dispose` still raises `RuntimeError` in a child. Use client/database
 timeouts. Unlock failures invalidate the dedicated connection rather than returning a
 potentially locked session to its pool. These adapters need your application's SQLAlchemy
 installation and database driver; python-wrap does not install them.

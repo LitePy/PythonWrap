@@ -272,24 +272,9 @@ def test_http_policy_lock_usable_after_fork_with_lock_held():
         thread.join()
 
 
-# Plain threading locks that remain on purpose. Keyed by (file, assignment target) with
-# the maximum number of occurrences allowed and the reason each one is still plain.
-PLAIN_LOCK_ALLOW_LIST: dict[tuple[str, str], tuple[int, str]] = {
-    ("coordination.py", "self._connections[token]"): (
-        1,
-        "per-lease operation lock, made in acquire and dropped with its slot "
-        "(_process clears slots after fork)",
-    ),
-    ("timeouts.py", "self.done"): (1, "outside the 0.4.1 file scope; convert in a follow-up"),
-    ("timeouts.py", "self.lock"): (2, "outside the 0.4.1 file scope; convert in a follow-up"),
-    ("timing.py", "_trace_lock"): (1, "outside the 0.4.1 file scope; convert in a follow-up"),
-    ("timing.py", "_gate"): (2, "outside the 0.4.1 file scope; convert in a follow-up"),
-    ("state.py", "self._state_lock"): (1, "outside the 0.4.1 file scope; convert in a follow-up"),
-    ("agents.py", "self._lock"): (5, "outside the 0.4.1 file scope; convert in a follow-up"),
-    ("async_cache.py", "stats_lock"): (1, "outside the 0.4.1 file scope; convert in a follow-up"),
-    ("llm_cassette.py", "self._lock"): (2, "outside the 0.4.1 file scope; convert in a follow-up"),
-    ("llm_testing.py", "self._lock"): (1, "outside the 0.4.1 file scope; convert in a follow-up"),
-}
+# Plain threading locks that remain on purpose, keyed by (file, assignment target) with the
+# allowed count and a one-line reason. Empty: every lock in the package is a _fork wrapper.
+PLAIN_LOCK_ALLOW_LIST: dict[tuple[str, str], tuple[int, str]] = {}
 
 
 def _plain_lock_sites() -> dict[tuple[str, str], int]:
@@ -306,11 +291,16 @@ def _plain_lock_sites() -> dict[tuple[str, str], int]:
         for node in ast.walk(tree):
             if not (
                 isinstance(node, ast.Attribute)
-                and node.attr in {"Lock", "RLock"}
+                and node.attr in {"Lock", "RLock", "Condition"}
                 and isinstance(node.value, ast.Name)
                 and node.value.id == "threading"
             ):
                 continue
+            if node.attr == "Condition":
+                # A Condition is only plain when it makes its own RLock (no argument).
+                call = parents.get(id(node))
+                if not (isinstance(call, ast.Call) and call.func is node and not call.args):
+                    continue
             target = node
             while id(target) in parents and not isinstance(
                 parents[id(target)], (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.stmt)
@@ -326,6 +316,17 @@ def _plain_lock_sites() -> dict[tuple[str, str], int]:
             key = (str(path.relative_to(root)), name)
             found[key] = found.get(key, 0) + 1
     return found
+
+
+def test_condition_over_fork_safe_rlock_waits_and_notifies():
+    import threading
+
+    from python_wrap._fork import ForkSafeRLock
+
+    cond = threading.Condition(ForkSafeRLock())
+    with cond:
+        assert cond.wait(0.01) is False
+        cond.notify_all()
 
 
 def test_no_plain_threading_locks_in_package():

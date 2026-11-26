@@ -331,7 +331,7 @@ class Buffered:
         self.log = _core.get_logger(logger)
         self.journal = journal
         self._replayed = journal is None
-        self._condition = threading.Condition()
+        self._condition = threading.Condition(_fork.ForkSafeRLock())
         self._bindings_lock = _fork.ForkSafeLock()
         self._queue: deque[Any] = deque()
         self._pending = self._written = self._dropped = self._failed = self._failed_records = 0
@@ -358,7 +358,7 @@ class Buffered:
         # replaying the same records. Call replay() explicitly in the one process
         # that owns the journal.
         self._replayed = True
-        self._condition = threading.Condition()
+        self._condition = threading.Condition(_fork.ForkSafeRLock())
         self._fork_dropped = self._pending
         self._queue.clear()
         self._pending = 0

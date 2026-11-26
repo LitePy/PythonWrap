@@ -5,9 +5,9 @@ Usage: python scripts/smoke_wheel.py [--python PYTHON]
 Steps: build one wheel from the checkout (``uv build`` if available, else ``python -m build``),
 create an empty virtual environment, install only that wheel, then run a short script with
 ``python -I`` from a scratch directory so the source tree cannot stand in for anything the
-wheel left out. The script checks the version is a PEP 440 release (final or beta), that there are no runtime
-dependencies, that ``py.typed`` and the packaged data files ship, that the command line tools
-work and that a retry, timeout and LLM happy path runs. Standard library only.
+wheel left out. The script checks the version is a PEP 440 release (final or beta), that there are
+no runtime dependencies, that ``py.typed`` and the packaged data files ship, that the command line
+tools work and that a retry, timeout and LLM happy path runs. Standard library only.
 """
 
 from __future__ import annotations

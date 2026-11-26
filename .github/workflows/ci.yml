@@ -265,6 +265,9 @@ jobs:
           pytest tests/test_integrations.py tests/test_http.py tests/test_web.py
           tests/test_celery_helpers.py tests/test_celery_real_worker.py
 
+      - name: Prefork workers keep a policy watch alive after os.fork
+        run: uv run --frozen python scripts/prefork_check.py
+
   sql-backends:
     # PgAdvisoryLock, SqlAppLock and the transient-error predicates against real servers.
     name: PostgreSQL and SQL Server backends

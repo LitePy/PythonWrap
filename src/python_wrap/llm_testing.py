@@ -24,13 +24,12 @@ from __future__ import annotations
 
 import json
 import re
-import threading
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from types import SimpleNamespace, TracebackType
 from typing import TYPE_CHECKING, Any
 
-from python_wrap import _core
+from python_wrap import _core, _fork
 from python_wrap.chaos import FaultInjector, fault_point
 
 if TYPE_CHECKING:
@@ -525,7 +524,7 @@ class FakeProvider:
         self._first = first_token_delay
         self._chunk_delay = chunk_delay
         self._chunk_size = chunk_size
-        self._lock = threading.Lock()
+        self._lock = _fork.ForkSafeLock()
         self._next = 0
         self.calls: list[FakeCall] = []
         self._run = fault_point(self.point, injector=injector)(self._serve)

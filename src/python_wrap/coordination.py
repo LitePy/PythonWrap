@@ -246,7 +246,7 @@ class _SQLLock:
                 with self._lock:
                     if token in self._connections:
                         raise RuntimeError("a SQL lease token was acquired concurrently")
-                    self._connections[token] = (key, conn, threading.Lock())
+                    self._connections[token] = (key, conn, _fork.ForkSafeLock())
                 return True
         except BaseException:
             try:

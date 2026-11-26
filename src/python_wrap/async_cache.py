@@ -24,7 +24,6 @@ import math
 import pickle
 import random
 import re
-import threading
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Hashable
 from typing import Any, Protocol, TypeVar, runtime_checkable
@@ -552,7 +551,7 @@ def amemoize(
         build_key = _make_key_builder(func, False, key)
         name = _core.qualname(func)
         hits = misses = 0
-        stats_lock = threading.Lock()
+        stats_lock = _fork.ForkSafeLock()
         inflight: dict[tuple[int, Hashable], asyncio.Future[Any]] = {}
         background: set[asyncio.Future[Any]] = set()  # strong refs to refresh tasks
 
