@@ -79,9 +79,13 @@ class HttpRetryPolicy:
         retry_on: Exception types treated as transport failures.
         retry_on_names: Class names matched along an exception's MRO, so httpx, requests
             and aiohttp errors are recognised without importing those libraries.
-        respect_retry_after: Use a ``Retry-After`` header as the exact wait.
+        respect_retry_after: Use a ``Retry-After`` header as the wait.
         max_retry_after: A ``Retry-After`` larger than this means "do not retry": the
             response is returned (or the error raised) instead.
+        hint_jitter: Proportional jitter added to a ``Retry-After`` wait
+            (``base * (1 + uniform(0, hint_jitter))``); the header stays a lower bound.
+            ``0`` makes it exact. Finite and >= 0.
+        min_delay: Minimum for a ``Retry-After`` wait, in seconds. Finite and >= 0.
         budget: Optional shared `RetryBudget`; when it refuses, retrying stops.
         idempotency_header: A request carrying this header may be retried whatever its
             method.
@@ -112,6 +116,8 @@ class HttpRetryPolicy:
     max_retry_after: float = 60.0
     budget: RetryBudget | None = field(default=None, compare=False)
     idempotency_header: str | None = "Idempotency-Key"
+    hint_jitter: float | None = None
+    min_delay: float = 0.0
 
     def __post_init__(self) -> None:
         if self.max_attempts < 1:
@@ -130,6 +136,9 @@ class HttpRetryPolicy:
             raise ValueError(f"jitter must be >= 0, 'full' or 'equal', got {self.jitter!r}")
         if not self.max_retry_after >= 0:
             raise ValueError(f"max_retry_after must be >= 0, got {self.max_retry_after!r}")
+        from python_wrap.retry import _validate_hint_options
+
+        _validate_hint_options(self.hint_jitter, self.min_delay)
         if self.budget is not None and not isinstance(self.budget, RetryBudget):
             raise TypeError("budget must be a RetryBudget or None")
         object.__setattr__(self, "statuses", frozenset(self.statuses))
@@ -246,7 +255,7 @@ def retry_delay(
                 return None
             from python_wrap.retry import _hinted
 
-            return _hinted(hinted, policy.max_retry_after)
+            return _hinted(hinted, policy.max_retry_after, policy.hint_jitter, policy.min_delay)
     return _compute_delay(
         max(attempt, 1), policy.delay, policy.backoff, policy.max_delay, policy.jitter
     )

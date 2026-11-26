@@ -89,6 +89,8 @@ def _validate(
     max_delay: float | None,
     jitter: float | str,
     max_time: float | None = None,
+    hint_jitter: float | None = None,
+    min_delay: float = 0.0,
 ) -> None:
     if max_attempts is not None and max_attempts < 1:
         raise ValueError(f"max_attempts must be >= 1 or None, got {max_attempts!r}")
@@ -104,6 +106,18 @@ def _validate(
         raise ValueError(f"max_delay must be >= 0, got {max_delay!r}")
     if max_time is not None and max_time < 0:
         raise ValueError(f"max_time must be >= 0 or None, got {max_time!r}")
+    _validate_hint_options(hint_jitter, min_delay)
+
+
+def _validate_hint_options(hint_jitter: float | None, min_delay: float) -> None:
+    """Check the hint options; ``hint_jitter=None`` means the default `HINT_JITTER`."""
+    for name, value in (("hint_jitter", hint_jitter), ("min_delay", min_delay)):
+        if value is None and name == "hint_jitter":
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{name} must be a finite number >= 0, got {value!r}")
+        if not math.isfinite(value) or value < 0:
+            raise ValueError(f"{name} must be a finite number >= 0, got {value!r}")
 
 
 def _validate_delays(delays: Sequence[float] | None) -> tuple[float, ...] | None:
@@ -583,10 +597,22 @@ HINT_FLOOR = 0.05
 HINT_JITTER = 0.1
 
 
-def _hinted(hint: float, ceiling: float) -> float:
-    """Apply the hint floor and jitter to a server or breaker hint, capped at ``ceiling``."""
+def _hinted(
+    hint: float,
+    ceiling: float,
+    hint_jitter: float | None = None,
+    min_delay: float = 0.0,
+) -> float:
+    """Apply the minimum, the hint floor and jitter to a hint, capped at ``ceiling``.
+
+    The base is ``max(hint, min_delay)``; a hint of exactly zero uses `HINT_FLOOR`
+    instead (still raised to ``min_delay``). The jitter is proportional and only adds
+    time, so the hint stays a lower bound. ``hint_jitter=None`` means `HINT_JITTER`.
+    """
+    jitter = HINT_JITTER if hint_jitter is None else hint_jitter
     base = hint if hint > 0 else HINT_FLOOR
-    return min(base * (1 + random.uniform(0, HINT_JITTER)), ceiling)
+    base = max(base, min_delay)
+    return min(base * (1 + random.uniform(0, jitter)), ceiling)
 
 
 def _parse_hint(value: Any) -> float | None:
@@ -672,10 +698,14 @@ class _Engine:
         stats: RetryStats,
         delays: Sequence[float] | None = None,
         log_values: bool = True,
+        hint_jitter: float | None = None,
+        min_delay: float = 0.0,
     ) -> None:
-        _validate(max_attempts, delay, backoff, max_delay, jitter, max_time)
+        _validate(max_attempts, delay, backoff, max_delay, jitter, max_time, hint_jitter, min_delay)
         _check_budget(budget)
         self.name = name
+        self.hint_jitter = None if hint_jitter is None else float(hint_jitter)
+        self.min_delay = float(min_delay)
         self.max_attempts = max_attempts
         self.delay = delay
         self.delays = _validate_delays(delays)
@@ -774,7 +804,12 @@ class _Engine:
                     )
                 hint = None
             if hint is not None:
-                return _hinted(hint, HINT_CEILING if self.max_delay is None else self.max_delay)
+                return _hinted(
+                    hint,
+                    HINT_CEILING if self.max_delay is None else self.max_delay,
+                    self.hint_jitter,
+                    self.min_delay,
+                )
         if self.delays is not None:
             delay = self.delays[min(attempt - 1, len(self.delays) - 1)]
             return _compute_delay(1, delay, 1.0, self.max_delay, self.jitter)
@@ -1050,6 +1085,8 @@ def retry(
     log_level: int | None = ...,
     log_exc_info: bool = ...,
     log_values: bool = ...,
+    hint_jitter: float | None = ...,
+    min_delay: float = ...,
 ) -> F: ...
 @overload
 def retry(
@@ -1073,6 +1110,8 @@ def retry(
     log_level: int | None = ...,
     log_exc_info: bool = ...,
     log_values: bool = ...,
+    hint_jitter: float | None = ...,
+    min_delay: float = ...,
 ) -> Callable[[F], F]: ...
 def retry(
     func: Callable[..., Any] | None = None,
@@ -1095,6 +1134,8 @@ def retry(
     log_level: int | None = _UNSET,
     log_exc_info: bool = False,
     log_values: bool = True,
+    hint_jitter: float | None = None,
+    min_delay: float = 0.0,
 ) -> Any:
     """Retry a function when it raises (or returns a bad value), with optional backoff.
 
@@ -1164,6 +1205,12 @@ def retry(
             failures, and suppresses log_exc_info. Events, stats and callbacks still
             receive original objects; function names and custom loggers are caller-owned.
         log_exc_info: Attach the traceback to the per-retry log record.
+        hint_jitter: Proportional jitter for hinted waits (`delay_from`): the wait is
+            ``base * (1 + uniform(0, hint_jitter))``, so the hint stays a lower bound
+            and callers rejected together spread out. ``0`` makes hints exact. Must be
+            finite and >= 0.
+        min_delay: Minimum for hinted waits, in seconds; a hint below it is raised to
+            it. Finite and >= 0. A hint of exactly 0 is floored at 0.05 s either way.
 
     Returns:
         The wrapped function, or a decorator when `func` is omitted.
@@ -1197,7 +1244,7 @@ def retry(
     )
     budget = ds["budget"]
     # Validate eagerly so a bad option fails at decoration time, even with no function yet.
-    _validate(max_attempts, delay, backoff, max_delay, jitter, max_time)
+    _validate(max_attempts, delay, backoff, max_delay, jitter, max_time, hint_jitter, min_delay)
     _check_budget(budget)
     delays = _validate_delays(delays)
 
@@ -1237,6 +1284,8 @@ def retry(
             log_exc_info=log_exc_info,
             log_values=log_values,
             stats=stats,
+            hint_jitter=hint_jitter,
+            min_delay=min_delay,
         )
         check_result = retry_if_result is not None
 
@@ -1457,6 +1506,8 @@ def retrying(
     log_level: int | None = _UNSET,
     log_exc_info: bool = False,
     log_values: bool = True,
+    hint_jitter: float | None = None,
+    min_delay: float = 0.0,
     name: str = "retrying",
 ) -> Retrying:
     """Retry an inline block of code instead of a whole function.
@@ -1500,6 +1551,8 @@ def retrying(
             failures, and suppresses log_exc_info. Events, stats and callbacks still
             receive original objects; function names and custom loggers are caller-owned.
         log_exc_info: Attach the traceback to the per-retry log record.
+        hint_jitter: Proportional jitter for hinted waits (`delay_from`); see `retry`.
+        min_delay: Minimum for hinted waits in seconds; see `retry`.
         name: Name used in log messages and events.
 
     Returns:
@@ -1553,6 +1606,8 @@ def retrying(
             log_exc_info=log_exc_info,
             log_values=log_values,
             stats=RetryStats(),
+            hint_jitter=hint_jitter,
+            min_delay=min_delay,
         )
     )
 

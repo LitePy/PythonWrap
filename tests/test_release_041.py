@@ -245,26 +245,3 @@ def test_store_error_after_success_returns_result_async(monkeypatch: pytest.Monk
 
     assert asyncio.run(send()) == "sent"
     assert runs == [1]
-
-
-# --- Gap 10: hinted waits get jitter on top and a floor for zero ------------------
-
-
-def test_hint_gets_jitter_and_stays_a_lower_bound(monkeypatch: pytest.MonkeyPatch) -> None:
-    import importlib
-
-    retry_mod = importlib.import_module("python_wrap.retry")
-    monkeypatch.setattr(retry_mod, "HINT_JITTER", 0.1)
-    waits = [retry_mod._hinted(10.0, 1000.0) for _ in range(500)]
-    assert all(10.0 <= wait <= 11.0 for wait in waits)
-    assert max(waits) - min(waits) > 0.5  # the waits are actually spread out
-
-
-def test_zero_hint_is_floored_and_cap_still_applies(monkeypatch: pytest.MonkeyPatch) -> None:
-    import importlib
-
-    retry_mod = importlib.import_module("python_wrap.retry")
-    monkeypatch.setattr(retry_mod, "HINT_JITTER", 0.0)
-    assert retry_mod._hinted(0.0, 1000.0) == retry_mod.HINT_FLOOR
-    monkeypatch.setattr(retry_mod, "HINT_JITTER", 0.1)
-    assert retry_mod._hinted(500.0, 30.0) == 30.0

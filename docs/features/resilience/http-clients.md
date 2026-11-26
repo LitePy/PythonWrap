@@ -62,6 +62,8 @@ assert not should_retry("GET", {}, status=404)
 | `retry_on` | `ConnectionError`, `TimeoutError`, `OSError` | Transport error types |
 | `retry_on_names` | httpx / requests / aiohttp class names | Matched along the exception's MRO, so the libraries are never imported |
 | `respect_retry_after` | `True` | Use `Retry-After` as the wait (a lower bound, plus up to 10% jitter) |
+| `hint_jitter` | `None` (0.1) | Proportional jitter on a `Retry-After` wait; `0` makes it exact. Finite, `>= 0` |
+| `min_delay` | `0.0` | Minimum for a `Retry-After` wait, in seconds. Finite, `>= 0` |
 | `max_retry_after` | `60` | A longer `Retry-After` means: stop and hand back the response |
 | `budget` | `None` | A shared [`RetryBudget`](retry.md) |
 | `idempotency_header` | `"Idempotency-Key"` | Header that makes any method retryable (`None` disables) |
@@ -183,7 +185,7 @@ async def put_item(session: aiohttp.ClientSession, item_id: int, data: dict):
 
 ## Retry-After
 
-When a response carries `Retry-After` (seconds or an HTTP date) that value is a lower bound for the wait, with up to 10% jitter added so clients do not retry in lockstep. A value of zero waits 50 ms. The wait never exceeds `max_retry_after`. If it exceeds `max_retry_after` the server is asking for longer than you are willing to wait, so retrying stops and the response is returned for the caller to handle.
+When a response carries `Retry-After` (seconds or an HTTP date) that value is a lower bound for the wait, with up to 10% jitter added so clients do not retry in lockstep. A value of zero waits 50 ms. Set `hint_jitter=0` for the exact header value, or `min_delay` for a larger floor. The wait never exceeds `max_retry_after`. If it exceeds `max_retry_after` the server is asking for longer than you are willing to wait, so retrying stops and the response is returned for the caller to handle.
 
 ```python
 from python_wrap.http import HttpRetryPolicy, retry_delay

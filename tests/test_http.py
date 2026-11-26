@@ -549,6 +549,28 @@ def test_retry_after_garbage_and_odd_values_are_ignored() -> None:
         assert retry_delay(Response(503, {"Retry-After": bad}), 1, HttpRetryPolicy(delay=2)) == 2.0
 
 
+def test_retry_after_hint_jitter_and_min_delay_options() -> None:
+    exact = HttpRetryPolicy(hint_jitter=0)
+    assert retry_delay(Response(429, {"Retry-After": "2"}), 1, exact) == 2.0
+    floored = HttpRetryPolicy(hint_jitter=0, min_delay=5)
+    assert retry_delay(Response(429, {"Retry-After": "2"}), 1, floored) == 5.0
+    assert (
+        retry_delay(Response(429, {"Retry-After": "0"}), 1, HttpRetryPolicy(hint_jitter=0)) == 0.05
+    )
+    jittered = HttpRetryPolicy()
+    assert jittered.hint_jitter is None and jittered.min_delay == 0.0
+    for _ in range(100):
+        assert 2.0 <= retry_delay(Response(429, {"Retry-After": "2"}), 1, jittered) <= 2.2
+
+
+def test_hint_options_are_validated() -> None:
+    for bad in (-1, float("inf"), float("nan")):
+        with pytest.raises(ValueError, match="hint_jitter"):
+            HttpRetryPolicy(hint_jitter=bad)
+        with pytest.raises(ValueError, match="min_delay"):
+            HttpRetryPolicy(min_delay=bad)
+
+
 def test_retry_after_negative_and_past_date_mean_retry_now() -> None:
     # "now" is the 50 ms floor: a zero hint never produces a tight retry loop.
     assert retry_delay(Response(503, {"Retry-After": "-5"}), 1) == 0.05

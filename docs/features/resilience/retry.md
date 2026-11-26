@@ -77,6 +77,8 @@ The wait before attempt `n + 1` is `min(delay * backoff ** (n - 1), max_delay) +
 | `retry_if_result` | `None` | Predicate on the return value; `True` means "retry". The last value is returned when retries run out. May be `async def` for async functions. |
 | `on_retry` | `None` | Called with a `RetryState` before each wait. May be async for async functions. Ordinary hook errors are logged and swallowed. |
 | `delay_from` | `None` | Exception or rejected result → seconds or None: wait for this attempt, with jitter and a floor (e.g. `Retry-After`). |
+| `hint_jitter` | `None` (0.1) | Proportional jitter on hinted waits: `base * (1 + uniform(0, hint_jitter))`. The hint stays a lower bound. `0` makes hints exact. Finite, `>= 0`. |
+| `min_delay` | `0.0` | Minimum for hinted waits, in seconds; a smaller hint is raised to it. Finite, `>= 0`. |
 | `budget` | `None` | A `RetryBudget` shared with other retried code, so retries stay a fraction of traffic. |
 | `logger` | package logger | Logger or logger name for the per-retry message. |
 | `log_level` | `WARNING` | Level of the per-retry message; `None` disables it. |
@@ -273,7 +275,12 @@ assert stats is not None and stats.budget_exhausted > 0
 
 ## Honouring Retry-After
 
-Servers that answer 429 or 503 often say how long to wait. Pass `delay_from` a synchronous function that maps the exception or rejected result to a number of seconds, or to `None` to fall back to the normal backoff. A number is the wait for that attempt, not backoff: the hint is a lower bound, and up to 10% jitter is added so callers rejected together do not return at the same instant. A hint of zero waits 50 ms. The wait is still capped by `max_delay` and `max_time`.
+Servers that answer 429 or 503 often say how long to wait. Pass `delay_from` a synchronous function that maps the exception or rejected result to a number of seconds, or to `None` to fall back to the normal backoff. A number is the wait for that attempt, not backoff: the hint is a lower bound, and up to 10% jitter is added so callers rejected together do not return at the same instant. A hint of zero waits 50 ms. Use `min_delay` to raise every hinted wait to a floor, and `hint_jitter=0` to get the exact hint. The wait is still capped by `max_delay` and `max_time`, after the jitter is applied.
+
+```python
+@retry(delay_from=retry_after_header, hint_jitter=0.1, min_delay=0.05)
+def fetch(): ...
+```
 
 `retry_after_header` reads `.retry_after` or a `Retry-After` header on the object itself or its `.response` (seconds or an HTTP-date). It never raises, so it works with returned responses and `httpx.HTTPStatusError`/`requests.HTTPError` without importing those clients. The example uses a stand-in exception with the same shape:
 

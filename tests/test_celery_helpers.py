@@ -51,6 +51,26 @@ def test_waits_requested_by_the_failure_win_and_are_capped():
     assert retry_countdown(task, http_error, respect_retry_after=False) == 5
 
 
+def test_hinted_waits_take_hint_jitter_and_min_delay():
+    task = FakeTask(0)
+    assert retry_countdown(task, CircuitOpenError("open", retry_after=42), hint_jitter=0) == 42
+    for _ in range(100):
+        wait = retry_countdown(task, CircuitOpenError("open", retry_after=42))
+        assert 42 <= wait <= 42 * 1.1
+    tiny = CircuitOpenError("open", retry_after=0.0)
+    assert retry_countdown(task, tiny, hint_jitter=0, min_delay=3) == 3
+    assert retry_countdown(task, tiny, hint_jitter=0) == 0.05
+    with pytest.raises(ValueError, match="min_delay"):
+        retry_countdown(task, tiny, min_delay=-1)
+
+
+def test_retry_task_passes_hint_options_through():
+    task = FakeTask(0)
+    with pytest.raises(Retry):
+        retry_task(task, CircuitOpenError("open", retry_after=10), hint_jitter=0, min_delay=12)
+    assert task.calls[-1]["countdown"] == 12
+
+
 def test_jitter_is_bounded():
     for _ in range(50):
         wait = retry_countdown(FakeTask(0), delay=1, jitter=0.5)

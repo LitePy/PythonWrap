@@ -210,6 +210,8 @@ def retry_countdown(
     max_delay: float = 600.0,
     jitter: float | str = 0.0,
     respect_retry_after: bool = True,
+    hint_jitter: float | None = None,
+    min_delay: float = 0.0,
 ) -> float:
     """Seconds to wait before Celery runs ``task`` again, following python-wrap rules.
 
@@ -229,6 +231,9 @@ def retry_countdown(
         max_delay: Upper bound for every wait.
         jitter: Random extra seconds added to scheduled (not server-requested) waits.
         respect_retry_after: Honour a wait carried by the exception.
+        hint_jitter: Proportional jitter added to a hinted wait (``exc.retry_after`` or
+            ``Retry-After``); the hint stays a lower bound. ``0`` keeps it exact.
+        min_delay: Minimum for a hinted wait, in seconds.
 
     Returns:
         Non-negative seconds, suitable for ``task.retry(countdown=...)``.
@@ -251,13 +256,13 @@ def retry_countdown(
     """
     from python_wrap.retry import _compute_delay, _hinted, _validate, retry_after_header
 
-    _validate(1, delay, backoff, max_delay, jitter)
+    _validate(1, delay, backoff, max_delay, jitter, None, hint_jitter, min_delay)
     if delays is not None and not delays:
         raise ValueError("delays must not be empty")
     if respect_retry_after and exc is not None:
         hinted = retry_after_header(exc)
         if hinted is not None:
-            return _hinted(hinted, max_delay)
+            return _hinted(hinted, max_delay, hint_jitter, min_delay)
     retries = int(getattr(getattr(task, "request", None), "retries", 0) or 0)
     if delays is not None:
         base = float(delays[min(retries, len(delays) - 1)])
@@ -277,6 +282,8 @@ def retry_task(
     max_delay: float = 600.0,
     jitter: float | str = 0.0,
     respect_retry_after: bool = True,
+    hint_jitter: float | None = None,
+    min_delay: float = 0.0,
 ) -> NoReturn:
     """Ask Celery to retry ``task`` later with a `retry_countdown` schedule.
 
@@ -301,6 +308,8 @@ def retry_task(
         max_delay: See `retry_countdown`.
         jitter: See `retry_countdown`.
         respect_retry_after: See `retry_countdown`.
+        hint_jitter: See `retry_countdown`.
+        min_delay: See `retry_countdown`.
 
     Raises:
         Exception: Always; this function never returns.
@@ -314,6 +323,8 @@ def retry_task(
         max_delay=max_delay,
         jitter=jitter,
         respect_retry_after=respect_retry_after,
+        hint_jitter=hint_jitter,
+        min_delay=min_delay,
     )
     options: dict[str, Any] = {"exc": exc, "countdown": countdown}
     if max_retries is not None:
