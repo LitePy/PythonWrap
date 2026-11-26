@@ -27,7 +27,9 @@ round-trip. Unpickling attacker-controlled bytes executes code, so:
 - For shared or less-trusted Redis instances pass `json_codec()` from `python_wrap.stores`
   (JSON-shaped results only), or `signed_pickle_codec(secret)` if Python objects must
   round-trip. A bad signature is a cache miss and emits `cache.rejected` before unpickling.
-  `configure(cache_codec=...)` sets the project default; `version=` isolates deployments.
+  `configure(cache_codec="json")` or `configure(cache_codec=("signed-pickle", ENV_NAME))`
+  sets the project default; `version=` isolates deployments. The implicit default is plain
+  pickle until 0.5.0 (a `FutureWarning`, doctor PW026).
 - Keys are hashed (`sha256` of a pickle of the arguments, **dump only**), so a cache key
   never reveals arguments and never loads data.
 
@@ -156,7 +158,7 @@ Regression tests: `tests/test_genai.py`, `tests/test_redaction.py`.
 ## Accepted risks
 
 - `RedisStore`/`AsyncRedisStore` still default to pickle for compatibility, with a
-  `DeprecationWarning` when the default is implicit. Use signed pickle or JSON for
+  `FutureWarning` when the default is implicit; the default becomes JSON in 0.5.0. Use signed pickle or JSON for
   a shared Redis namespace.
 - `PW_CHAOS` and policy files may name an exception as `module:Class`; resolving it imports
   that module. These are deployment configuration, never request input, and anything that

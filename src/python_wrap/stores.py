@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import math
+import os
 import pickle
 import re
 import warnings
@@ -19,7 +20,15 @@ from python_wrap._runtime import stable_digest
 
 KEY_FORMAT = "k2:"  # key encoding version: entries written by 0.4.0b1 expire unread
 
-__all__ = ["RedisStore", "json_codec", "signed_pickle_codec"]
+__all__ = ["RedisStore", "json_codec", "resolve_codec", "signed_pickle_codec"]
+
+SIGNED_PICKLE = "signed-pickle"
+"""Codec name used in ``cache_codec=("signed-pickle", ENV_NAME)``."""
+
+IMPLICIT_PICKLE_WARNING = (
+    "implicit pickle cache codec is deprecated and becomes JSON in 0.5.0; pass dumps=/loads= "
+    "(for example json_codec()) or configure(cache_codec='json')"
+)
 
 
 class InvalidSignature(ValueError):
@@ -49,6 +58,43 @@ def json_codec() -> tuple[Callable[[Any], bytes], Callable[[bytes], Any]]:
     import json
 
     return lambda value: json.dumps(value, separators=(",", ":")).encode(), json.loads
+
+
+def resolve_codec(value: Any) -> tuple[Callable[[Any], bytes], Callable[[bytes], Any]]:
+    """Turn a configured codec into a ``(dumps, loads)`` pair.
+
+    Accepts ``"json"`` (`json_codec`), ``("signed-pickle", ENV_NAME)`` (`signed_pickle_codec`
+    with the secret read from that environment variable, at call time) or a ``(dumps, loads)``
+    pair, returned unchanged.
+
+    Raises:
+        ValueError: If the environment variable is unset or its value is shorter than 16 bytes,
+            or if ``value`` is an unknown codec name.
+        TypeError: If ``value`` has no supported shape.
+    """
+    if value == "json":
+        return json_codec()
+    if isinstance(value, tuple) and len(value) == 2 and value[0] == SIGNED_PICKLE:
+        env_name = value[1]
+        if not isinstance(env_name, str) or not env_name:
+            raise ValueError("signed-pickle codec needs the name of an environment variable")
+        secret = os.environb.get(os.fsencode(env_name))
+        if secret is None:
+            raise ValueError(
+                f"signed-pickle cache codec: environment variable {env_name} is not set"
+            )
+        if len(secret) < 16:
+            raise ValueError(
+                f"signed-pickle cache codec: secret in {env_name} must be at least 16 bytes"
+            )
+        return signed_pickle_codec(secret)
+    if isinstance(value, str):
+        raise ValueError(f"unknown cache codec {value!r}; use 'json' or a codec pair")
+    if isinstance(value, tuple) and len(value) == 2 and all(callable(p) for p in value):
+        return value
+    raise TypeError(
+        "cache codec must be 'json', ('signed-pickle', ENV_NAME) or a (dumps, loads) pair"
+    )
 
 
 class RedisStore:
@@ -93,15 +139,14 @@ class RedisStore:
 
             codec = get_config().get("cache_codec")
             if codec is None:
-                warnings.warn(
-                    "implicit pickle cache codec is deprecated; pass a codec",
-                    DeprecationWarning,
-                    stacklevel=2,
-                )
+                warnings.warn(IMPLICIT_PICKLE_WARNING, FutureWarning, stacklevel=2)
                 codec = (pickle.dumps, pickle.loads)
-            dumps, loads = codec
+            dumps, loads = resolve_codec(codec)
         self.client, self.prefix = client, prefix + (f"v{version}:" if version else "")
         self.dumps, self.loads = dumps or pickle.dumps, loads or pickle.loads
+        # Plain pickle on a shared store lets anyone who can write the namespace run code
+        # in every reader; doctor reports it (PW026).
+        self.implicit_pickle = self.dumps is pickle.dumps
         self.key_format, self.fail_open = key_format, fail_open
         # fail_open=True is "allow" (a miss); False is "raise".
         self._monitor = BackendMonitor(

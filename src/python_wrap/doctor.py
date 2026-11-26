@@ -5,10 +5,11 @@ of an already decorated function through ``__wrapped__``. Both return a `Report`
 `findings` flag the combinations that usually cause production incidents: retries
 without a per-attempt timeout, retries of non-idempotent operations, unbounded retries,
 timeouts longer than the whole retry budget, memoized methods keyed on ``self`` with no
-bound (PW011), LLM calls without a spend budget or timeout (PW013-PW015), SDK retries
-under a python-wrap retry and retried streams without ``resume_safe`` (PW018-PW019), layers stacked
-out of the canonical order (`python_wrap.policy.ROLES`) and, with ``multiprocess=True``,
-limits that are enforced separately in every worker process.
+bound (PW011), shared caches on plain pickle (PW026), LLM calls without a spend budget or
+timeout (PW013-PW015), SDK retries under a python-wrap retry and retried streams without
+``resume_safe`` (PW018-PW019), layers stacked out of the canonical order
+(`python_wrap.policy.ROLES`) and, with ``multiprocess=True``, limits that are enforced
+separately in every worker process.
 
 Nothing is called: only configuration attributes are read.
 
@@ -207,9 +208,16 @@ def _cache_settings(obj: Any) -> dict[str, Any]:
         or params.get("store") is not None
     )
     self_in_key = bool(names) and names[0] == "self" and not params.get("per_instance")
+    store = params.get("store")
+    # A store may wrap the Redis adapter (ThreadedStore keeps it in `.store`).
+    plain = bool(
+        getattr(store, "implicit_pickle", False)
+        or getattr(getattr(store, "store", None), "implicit_pickle", False)
+    )
     return {
         "self_in_key": self_in_key and params.get("key") is None,
         "bounded": bounded,
+        "implicit_pickle": plain,
         "unstable_key": params.get("store") is not None
         and params.get("key") is None
         and _loose_parameters(getattr(obj, "__wrapped__", obj)),
@@ -301,9 +309,7 @@ def _check(
                     "are retried too. Narrow on= or add retry_if=, for example db_transient.",
                 )
             )
-        if broad and not (
-            settings.get("retry_if") or settings.get("retry_if_result")
-        ):
+        if broad and not (settings.get("retry_if") or settings.get("retry_if_result")):
             found.append(
                 Finding(
                     "PW025",
@@ -423,6 +429,18 @@ def _check(
                     "which are unannotated or may be dicts or sets. Equal values are keyed "
                     "the same in every process, but an object without a stable form raises "
                     "TypeError at call time: pass key= if an argument is not plain data.",
+                )
+            )
+    for layer in layers:
+        if layer.role == "cache" and layer.settings.get("implicit_pickle"):
+            found.append(
+                Finding(
+                    "PW026",
+                    "warning",
+                    "memoize uses a shared store with plain pickle: anyone who can write the "
+                    "cache namespace can run code in every process that reads it. Pass "
+                    "dumps=/loads= (for example json_codec()), or configure(cache_codec='json') "
+                    "for every store. Plain pickle becomes the JSON default in 0.5.0.",
                 )
             )
     found += _check_agents(layers, retries)

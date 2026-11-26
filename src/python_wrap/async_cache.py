@@ -46,7 +46,13 @@ from python_wrap.caching import (
     _tag_versions,
     _ttl_seconds,
 )
-from python_wrap.stores import KEY_FORMAT, InvalidSignature, json_codec
+from python_wrap.stores import (
+    IMPLICIT_PICKLE_WARNING,
+    KEY_FORMAT,
+    InvalidSignature,
+    json_codec,
+    resolve_codec,
+)
 
 __all__ = [
     "AsyncCacheStore",
@@ -210,15 +216,13 @@ class AsyncRedisStore:
             if codec is None:
                 import warnings
 
-                warnings.warn(
-                    "implicit pickle cache codec is deprecated; pass a codec",
-                    DeprecationWarning,
-                    stacklevel=2,
-                )
+                warnings.warn(IMPLICIT_PICKLE_WARNING, FutureWarning, stacklevel=2)
                 codec = (pickle.dumps, pickle.loads)
-            dumps, loads = codec
+            dumps, loads = resolve_codec(codec)
         self.client, self.prefix = client, prefix + (f"v{version}:" if version else "")
         self.dumps, self.loads = dumps or pickle.dumps, loads or pickle.loads
+        # Plain pickle on a shared store: doctor reports it (PW026).
+        self.implicit_pickle = self.dumps is pickle.dumps
         self.key_format, self.fail_open = key_format, fail_open
         self._monitor = BackendMonitor(
             "cache", prefix, "allow" if fail_open else "raise", retry_backend_after

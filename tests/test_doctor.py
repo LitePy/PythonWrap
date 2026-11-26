@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import types
+import warnings
 
 import pytest
 
@@ -22,6 +23,7 @@ from python_wrap import (
 from python_wrap.__main__ import main as cli
 from python_wrap.doctor import Report, doctor, explain
 from python_wrap.presets import db_call, http_client, third_party_api
+from python_wrap.stores import RedisStore, json_codec
 
 
 def codes(report: Report) -> list[str]:
@@ -477,3 +479,76 @@ def test_cli_doctor_multiprocess(capsys, monkeypatch):
     assert cli(["doctor", "--multiprocess", "pw_doctor_mp:stack"]) == 0
     assert "WARNING PW012" in capsys.readouterr().out
     assert cli(["doctor", "--multiprocess", "--strict", "pw_doctor_mp:stack"]) == 1
+
+
+class _FakeRedis:
+    """Just enough of a Redis client for RedisStore construction and memoize."""
+
+    def __init__(self) -> None:
+        self.data: dict[str, bytes] = {}
+
+    def get(self, name):
+        return self.data.get(name)
+
+    def set(self, name, payload, **options):
+        self.data[name] = payload
+
+    def delete(self, *names):
+        return sum(self.data.pop(name, None) is not None for name in names)
+
+    def scan_iter(self, match=None, count=None):
+        return iter(list(self.data))
+
+
+def test_pw026_implicit_pickle():
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", FutureWarning)
+        store = RedisStore(_FakeRedis(), "d:")
+
+    @memoize(store=store, ttl=60)
+    def price(sku: str) -> float:
+        return 1.0
+
+    report = doctor(price)
+    assert [f.code for f in report.findings] == ["PW026"]
+    assert report.findings[0].severity == "warning"
+    assert report.ok
+
+
+def test_pw026_sees_a_store_wrapped_in_a_delegating_store():
+    class Wrapped:
+        def __init__(self, inner):
+            self.store = inner
+
+        def get(self, key):
+            return self.store.get(key)
+
+        def set(self, key, entry, ttl):
+            self.store.set(key, entry, ttl)
+
+        def delete(self, key):
+            return self.store.delete(key)
+
+        def clear(self):
+            self.store.clear()
+
+        def __len__(self):
+            return 0
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", FutureWarning)
+        inner = RedisStore(_FakeRedis(), "d:")
+
+    @memoize(store=Wrapped(inner), ttl=60)
+    def price(sku: str) -> float:
+        return 1.0
+
+    assert "PW026" in [f.code for f in doctor(price).findings]
+
+
+def test_pw026_silent_with_json_codec():
+    @memoize(store=RedisStore(_FakeRedis(), "d:", dumps=json_codec()[0], loads=json_codec()[1]))
+    def price(sku: str) -> float:
+        return 1.0
+
+    assert "PW026" not in [f.code for f in doctor(price).findings]

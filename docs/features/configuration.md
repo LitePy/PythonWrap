@@ -57,7 +57,7 @@ dependency during an incident. See [named policies](resilience/named-policies.md
 | `redact_extra` | Names **added** to the redaction list (the built-ins stay), for `log_args` and `audit`. |
 | `backend_errors` | Default `on_backend_error` for shared backends: `"raise"`, `"local"` or `"allow"`. |
 | `shared` | Redis client or `SharedBackends` used by presets and `PolicyRegistry` when a policy names no backend. |
-| `cache_codec` | `(dumps, loads)` pair, the default codec for sync and async Redis stores. |
+| `cache_codec` | Default codec for sync and async Redis stores built without `dumps=`/`loads=`: `"json"`, `("signed-pickle", ENV_NAME)` (secret read from that environment variable) or a `(dumps, loads)` pair. |
 
 Each key you pass replaces that key as a whole (`retry={...}` replaces the previous retry defaults); keys you don't mention are untouched. Unknown keys raise `TypeError` with a hint:
 

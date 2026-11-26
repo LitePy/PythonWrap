@@ -52,6 +52,24 @@ def _names(value: Any, key: str) -> tuple[str, ...]:
     return names
 
 
+def _validate_codec(value: Any) -> Any:
+    """Normalise ``cache_codec``: ``None``, ``"json"``, ``("signed-pickle", ENV_NAME)``
+    or a ``(dumps, loads)`` callable pair. The secret itself is read when a store is built."""
+    if value is None or value == "json":
+        return value
+    if isinstance(value, tuple) and len(value) == 2:
+        if value[0] == "signed-pickle":
+            if not isinstance(value[1], str) or not value[1]:
+                raise TypeError("cache_codec ('signed-pickle', ...) needs an environment name")
+            return ("signed-pickle", value[1])
+        if all(callable(part) for part in value):
+            return value
+    raise TypeError(
+        "cache_codec must be 'json', ('signed-pickle', ENV_NAME), a (dumps, loads) "
+        f"callable pair or None, got {value!r}"
+    )
+
+
 def _validate(key: str, value: Any) -> Any:
     if key == "logger":
         if value is not None and not isinstance(value, (str, logging.Logger)):
@@ -80,13 +98,7 @@ def _validate(key: str, value: Any) -> Any:
     if key == "shared":
         return value
     if key == "cache_codec":
-        if value is not None and (
-            not isinstance(value, tuple)
-            or len(value) != 2
-            or not all(callable(part) for part in value)
-        ):
-            raise TypeError("cache_codec must be a (dumps, loads) callable pair or None")
-        return value
+        return _validate_codec(value)
     if key == "backend_errors":
         if value is not None and value not in ("raise", "local", "allow"):
             raise ValueError("backend_errors must be 'raise', 'local', 'allow' or None")
@@ -121,6 +133,10 @@ def configure(**defaults: Any) -> None:
               retry budgets that do not name their own backend. `None` clears it.
             - `redact_extra`: fragments added to the redaction list (the built-ins
               stay), for `log_args` and `audit`.
+            - `cache_codec`: default codec for `RedisStore` and `AsyncRedisStore` built
+              without `dumps=`/`loads=`: `"json"`, `("signed-pickle", ENV_NAME)` (the
+              secret is read from that environment variable when the store is built) or a
+              `(dumps, loads)` pair.
 
     Raises:
         TypeError: For an unknown key (with a "did you mean" hint) or a wrongly typed value

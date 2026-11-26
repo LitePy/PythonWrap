@@ -26,11 +26,37 @@ def price(sku: str) -> float:
 
 Keys are hashed by default. `key_format=` can provide an external string key when
 other code needs to seed or inspect entries. `version=` isolates a new deployment's
-entries. Implicit pickle is deprecated; pass `signed_pickle_codec(secret)` or
-`json_codec()` from `python_wrap.stores`. `configure(cache_codec=(dumps, loads))`
-sets the default for both sync and async Redis stores. Entries are opaque tuples,
-so custom serializers must round-trip them. Invalid signatures are misses and emit
-`cache.rejected` with `reason="signature"` before anything is unpickled.
+entries. Entries are opaque tuples, so custom serializers must round-trip them.
+Invalid signatures are misses and emit `cache.rejected` with `reason="signature"`
+before anything is unpickled.
+
+### Codecs
+
+Choose the codec explicitly. The options:
+
+| Choice | Use when |
+| --- | --- |
+| `dumps=json_codec()[0], loads=json_codec()[1]` | Results are JSON-shaped (dicts, lists, strings, numbers). Safe on shared Redis. |
+| `dumps, loads = signed_pickle_codec(secret)` | Python objects must round-trip. The secret is passed in code. |
+| `configure(cache_codec="json")` | One line sets JSON for every `RedisStore` and `AsyncRedisStore` built without `dumps=`/`loads=`. |
+| `configure(cache_codec=("signed-pickle", "APP_CACHE_SECRET"))` | Same, with the signing secret read from the named environment variable when each store is built. The variable must be set and at least 16 bytes, or `ValueError` names it. |
+| `configure(cache_codec=(dumps, loads))` | A project-wide custom pair. |
+
+<!-- skip -->
+```python
+from python_wrap import configure
+
+# APP_CACHE_SECRET is set in the deployment environment, never in code.
+configure(cache_codec=("signed-pickle", "APP_CACHE_SECRET"))
+```
+
+A store built with no codec and no `cache_codec` default still uses plain pickle, which
+is the implicit default. It emits a `FutureWarning` (visible under the default warning
+filters) that names the fix. **In 0.5.0 the implicit default becomes JSON**, so a
+store that relies on pickle must name a codec before then. `doctor` reports a `memoize`
+on a store with plain pickle as PW026. Until 0.5.0, entries written with plain pickle
+still load; after it, pickle entries fail to decode and are treated as misses. Use
+`version=` to retire old entries at once.
 
 ### Failure modes
 
