@@ -41,7 +41,9 @@ def test_explain_lists_layers_in_canonical_order_with_settings():
     stack = policy(
         name="io",
         timeout=timeout(2),
-        retry=retry(max_attempts=3, on=ConnectionError, budget=budget, max_time=30),
+        retry=retry(
+            max_attempts=3, on=ConnectionError, budget=budget, max_time=30, backoff=2, jitter="full"
+        ),
         breaker=CircuitBreaker(failure_threshold=4, name="io"),
         bulkhead=Bulkhead(5),
         limiter=RateLimiter(10, 1, name="io"),
@@ -68,17 +70,34 @@ def test_unbounded_retry_is_an_error():
     assert "PW001" in codes(report)
 
 
-def test_multiprocess_retry_warns_without_backoff_or_jitter():
+def test_pw024_without_multiprocess_flag():
     stack = policy(retry=retry(on=OSError))
-    assert "PW024" not in codes(stack.explain())
+    assert "PW024" in codes(stack.explain())
     assert "PW024" in codes(explain(stack, multiprocess=True))
     safe = policy(retry=retry(on=OSError, backoff=2, jitter="full"))
     assert "PW024" not in codes(explain(safe, multiprocess=True))
+    assert "PW024" not in codes(safe.explain())
+
+
+def test_pw025_broad_exception():
+    report = explain(policy(retry=retry(on=Exception, max_attempts=3)))
+    assert "PW025" in codes(report)
+    assert "PW003" in codes(report)
+    narrow = explain(policy(retry=retry(on=OSError, max_attempts=3)))
+    assert "PW025" not in codes(narrow)
+
+
+def test_pw025_silent_with_retry_if():
+    stack = policy(retry=retry(on=Exception, retry_if=lambda exc: isinstance(exc, OSError)))
+    assert "PW025" not in codes(stack.explain())
+    by_result = policy(retry=retry(on=Exception, retry_if_result=lambda value: value is None))
+    assert "PW025" not in codes(by_result.explain())
 
 
 def test_non_idempotent_retry_is_an_error_only_when_declared():
     stack = policy(
-        retry=retry(max_attempts=3, on=OSError, budget=RetryBudget()), timeout=timeout(1)
+        retry=retry(max_attempts=3, on=OSError, budget=RetryBudget(), backoff=2, jitter="full"),
+        timeout=timeout(1),
     )
     assert stack.explain().ok
     report = stack.explain(idempotent=False)
@@ -97,7 +116,14 @@ def test_warnings_for_missing_timeout_broad_exceptions_and_budget():
 def test_timeout_not_shorter_than_retry_budget():
     report = explain(
         policy(
-            retry=retry(max_attempts=3, max_time=5, on=OSError, budget=RetryBudget()),
+            retry=retry(
+                max_attempts=3,
+                max_time=5,
+                on=OSError,
+                budget=RetryBudget(),
+                backoff=2,
+                jitter="full",
+            ),
             timeout=timeout(5),
         )
     )
@@ -108,7 +134,7 @@ def test_misplaced_layers_in_outer_inner_are_detected():
     # A breaker put *inside* the retry via inner= counts every attempt.
     report = explain(
         policy(
-            retry=retry(max_attempts=2, on=OSError, budget=RetryBudget()),
+            retry=retry(max_attempts=2, on=OSError, budget=RetryBudget(), backoff=2, jitter="full"),
             timeout=timeout(1),
             inner=CircuitBreaker(),
         )
@@ -121,8 +147,8 @@ def test_duplicate_retry_layers_multiply_attempts():
     report = explain(
         policy(
             retry=[
-                retry(max_attempts=3, on=OSError, budget=RetryBudget()),
-                retry(max_attempts=3, on=OSError, budget=RetryBudget()),
+                retry(max_attempts=3, on=OSError, budget=RetryBudget(), backoff=2, jitter="full"),
+                retry(max_attempts=3, on=OSError, budget=RetryBudget(), backoff=2, jitter="full"),
             ],
             timeout=timeout(1),
         )
@@ -131,7 +157,7 @@ def test_duplicate_retry_layers_multiply_attempts():
 
 
 def test_doctor_walks_hand_stacked_decorators(signals_usable_for_layout):
-    @retry(max_attempts=3, on=ConnectionError, budget=RetryBudget())
+    @retry(max_attempts=3, on=ConnectionError, budget=RetryBudget(), backoff=2, jitter="full")
     @timeout(2)
     @memoize
     def fetch(x: int) -> int:
@@ -148,11 +174,11 @@ def test_doctor_flags_retry_outside_breaker_order(signals_usable_for_layout):
     breaker = CircuitBreaker(name="b")
 
     @breaker
-    @retry(max_attempts=2, on=OSError, budget=RetryBudget())
+    @retry(max_attempts=2, on=OSError, budget=RetryBudget(), backoff=2, jitter="full")
     @timeout(1)
     def ok() -> None: ...
 
-    @retry(max_attempts=2, on=OSError, budget=RetryBudget())
+    @retry(max_attempts=2, on=OSError, budget=RetryBudget(), backoff=2, jitter="full")
     @breaker
     @timeout(1)
     def misordered() -> None: ...
@@ -162,7 +188,7 @@ def test_doctor_flags_retry_outside_breaker_order(signals_usable_for_layout):
 
 
 def test_doctor_on_async_and_plain_functions():
-    @retry(max_attempts=2, on=OSError, budget=RetryBudget())
+    @retry(max_attempts=2, on=OSError, budget=RetryBudget(), backoff=2, jitter="full")
     @timeout(1)
     async def fetch() -> int:
         return 1
@@ -371,7 +397,7 @@ def test_pw011_stays_quiet_when_bounded_or_instance_safe():
 
 def test_pw011_found_under_other_layers():
     class Repo:
-        @retry(max_attempts=2, on=ConnectionError, budget=RetryBudget())
+        @retry(max_attempts=2, on=ConnectionError, budget=RetryBudget(), backoff=2, jitter="full")
         @timeout(1)
         @memoize
         def load(self, x: int) -> int:

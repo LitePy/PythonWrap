@@ -44,7 +44,10 @@ For several workers, set a project default before decorating functions:
 `configure(retry={"backoff": 2, "jitter": "full", "max_delay": 30})`.
 `jitter="full"` chooses any wait between zero and the capped backoff; `"equal"`
 chooses between half and all of it. A numeric jitter still adds up to that many
-seconds. Bare retry defaults stay unchanged for this release.
+seconds.
+
+!!! warning "Bare `@retry` defaults change in 0.5.0"
+    A bare `@retry` (or `retrying()`) with no `delay`, `backoff` or `jitter` waits 1 s, three times, with no jitter. This release emits one `FutureWarning` per process saying so. In 0.5.0 the fallback becomes `backoff=2`, `jitter="equal"` and `max_delay=30`. To keep today's behaviour, pass `delay=`, `backoff=` or `jitter=` explicitly, or set the values with `configure(retry={...})`. An explicit `delays=` schedule does not warn. The `doctor` reports PW024 (no backoff or jitter) and PW025 (retries every `Exception` with no `retry_if=` or `retry_if_result=`) for such retries.
 
 ## When to use it
 
@@ -495,6 +498,14 @@ Sentry breadcrumbs so an error report shows what happened before the failure.
 ## Project-wide defaults
 
 Set `max_attempts`, `delay`, `backoff`, `max_delay`, `jitter`, `max_time`, `log_level` and `budget` once for the whole project with `python_wrap.config.configure(retry={...})`. See [Configuration](../configuration.md).
+
+To use the 0.5.0 timing defaults today:
+
+```python
+configure(retry={"backoff": 2, "jitter": "equal", "max_delay": 30})
+```
+
+Setting any of `delay`, `backoff` or `jitter` here also silences the default-change warning.
 
 ## Logging
 

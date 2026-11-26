@@ -259,13 +259,14 @@ def _check(
     for layer in retries:
         settings = layer.settings
         attempts, max_time = settings.get("max_attempts"), settings.get("max_time")
-        if multiprocess and (settings.get("backoff") == 1 or not settings.get("jitter")):
+        if settings.get("backoff") == 1 or not settings.get("jitter"):
             found.append(
                 Finding(
                     "PW024",
                     "warning",
-                    "retry across workers has no backoff or jitter: synchronized retries can "
-                    "overload a recovering dependency. Use backoff=2, jitter='full'.",
+                    "retry has no backoff or jitter: callers that fail together retry "
+                    "together, and under --multiprocess every worker does, which can overload "
+                    "a recovering dependency. Use backoff=2, jitter='full'.",
                 )
             )
         if attempts is None and max_time is None:
@@ -298,6 +299,18 @@ def _check(
                     "warning",
                     "retry catches every Exception: programming errors (TypeError, KeyError) "
                     "are retried too. Narrow on= or add retry_if=, for example db_transient.",
+                )
+            )
+        if broad and not (
+            settings.get("retry_if") or settings.get("retry_if_result")
+        ):
+            found.append(
+                Finding(
+                    "PW025",
+                    "warning",
+                    "retry on every Exception with no retry_if= or retry_if_result=: programming "
+                    "errors and non-transient failures are retried. Narrow on= or add a "
+                    "predicate, for example retry_if=db_transient.",
                 )
             )
         if not settings.get("budget"):

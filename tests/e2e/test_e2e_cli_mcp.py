@@ -20,7 +20,7 @@ from python_wrap import RetryBudget, policy, retry, timeout
 
 catalog = policy(
     name="catalog",
-    retry=retry(max_attempts=3, on=ConnectionError, budget=RetryBudget()),
+    retry=retry(max_attempts=3, on=ConnectionError, budget=RetryBudget(), backoff=2, jitter="full"),
     timeout=timeout(2),
 )
 charge = policy(name="charge", retry=retry(max_attempts=3, on=ConnectionError), timeout=timeout(5))

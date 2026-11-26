@@ -595,8 +595,38 @@ def _parse_hint(value: Any) -> float | None:
     return max(float(value), 0.0)
 
 
-def _resolve_defaults(**given: Any) -> dict[str, Any]:
+#: Set once the default-change FutureWarning has been emitted in this process.
+_DEFAULT_CHANGE_WARNED = False
+_TIMING_ARGUMENTS = ("delay", "backoff", "jitter")
+
+
+def _warn_default_change(given: dict[str, Any], schedule: bool) -> None:
+    """Warn once per process when a call relies on the timing defaults that change in 0.5.0.
+
+    An explicit ``delays=`` schedule replaces those defaults, so it never warns.
+    """
+    global _DEFAULT_CHANGE_WARNED
+    if _DEFAULT_CHANGE_WARNED or schedule:
+        return
+    if any(given.get(name, _UNSET) is not _UNSET for name in _TIMING_ARGUMENTS):
+        return
+    if any(
+        config.retry_default(name, _UNSET, _MISSING) is not _MISSING for name in _TIMING_ARGUMENTS
+    ):
+        return
+    _DEFAULT_CHANGE_WARNED = True
+    warnings.warn(
+        "bare @retry waits 1 s, three times, with no jitter; the defaults change to "
+        "backoff=2, jitter='equal', max_delay=30 in 0.5.0; pass them explicitly or use "
+        "configure(retry=...) to keep the current behaviour",
+        FutureWarning,
+        stacklevel=4,
+    )
+
+
+def _resolve_defaults(*, schedule: bool = False, **given: Any) -> dict[str, Any]:
     """Fill arguments left unset from `python_wrap.config` (read at decoration time)."""
+    _warn_default_change(given, schedule)
     return {k: config.retry_default(k, v, _RETRY_FALLBACK[k]) for k, v in given.items()}
 
 
@@ -1148,6 +1178,7 @@ def retry(
         ... def fetch() -> str: ...
     """
     ds = _resolve_defaults(
+        schedule=delays is not None,
         max_attempts=max_attempts,
         delay=delay,
         backoff=backoff,
@@ -1484,6 +1515,7 @@ def retrying(
         ...         do_work()  # doctest: +SKIP
     """
     ds = _resolve_defaults(
+        schedule=delays is not None,
         max_attempts=max_attempts,
         delay=delay,
         backoff=backoff,

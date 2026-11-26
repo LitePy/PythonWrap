@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import random
+import warnings
 from typing import Any
 
 import pytest
 
 from conftest import FakeClock
 from python_wrap import deadline, retry, retrying
+from python_wrap.config import configured
 
 
 @pytest.mark.parametrize("inline", [False, True])
@@ -118,3 +121,83 @@ async def test_cancel_during_scheduled_sleep() -> None:
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+@pytest.fixture
+def fresh_default_warning(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reset the once-per-process default-change flag so each test sees the first warning."""
+    module = importlib.import_module("python_wrap.retry")
+    monkeypatch.setattr(module, "_DEFAULT_CHANGE_WARNED", False)
+
+
+def _default_change_warnings(
+    caught: list[warnings.WarningMessage],
+) -> list[warnings.WarningMessage]:
+    return [w for w in caught if issubclass(w.category, FutureWarning)]
+
+
+@pytest.mark.usefixtures("fresh_default_warning")
+def test_bare_retry_warns_about_default_change() -> None:
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("default")
+
+        @retry
+        def first() -> None: ...
+
+        @retry(max_attempts=5)
+        def second() -> None: ...
+
+    found = _default_change_warnings(caught)
+    assert len(found) == 1
+    message = str(found[0].message)
+    assert "0.5.0" in message and "backoff=2" in message and "jitter='equal'" in message
+    assert found[0].filename == __file__
+
+
+@pytest.mark.usefixtures("fresh_default_warning")
+def test_bare_retry_warns_once_per_process() -> None:
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        for _ in range(3):
+
+            @retry
+            def bare() -> None: ...
+
+    assert len(_default_change_warnings(caught)) == 1
+
+
+@pytest.mark.usefixtures("fresh_default_warning")
+def test_explicit_arguments_do_not_warn() -> None:
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+
+        @retry(delay=0.5)
+        def with_delay() -> None: ...
+
+        @retry(backoff=1)
+        def with_backoff() -> None: ...
+
+        @retry(jitter="full")
+        def with_jitter() -> None: ...
+
+        @retry(delays=[1, 2])
+        def with_schedule() -> None: ...
+
+        with configured(retry={"delay": 2.0}):
+
+            @retry
+            def configured_delay() -> None: ...
+
+    assert _default_change_warnings(caught) == []
+
+
+@pytest.mark.usefixtures("fresh_default_warning")
+def test_configured_retry_defaults_do_not_warn() -> None:
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with configured(retry={"backoff": 2, "jitter": "equal", "max_delay": 30}):
+
+            @retry
+            def bare_with_new_defaults() -> None: ...
+
+    assert _default_change_warnings(caught) == []
