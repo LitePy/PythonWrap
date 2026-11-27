@@ -47,6 +47,7 @@ from typing import Any, ParamSpec, Protocol, TypeVar, cast, overload
 
 from python_wrap import _core, _fork
 from python_wrap._runtime import seconds as _parse_seconds
+from python_wrap._scripts import Script
 from python_wrap.errors import PythonWrapError, TimeoutExpired
 from python_wrap.timeouts import CancelToken, _current_token
 
@@ -1192,6 +1193,7 @@ if (not o) or (ARGV[1]~='' and o==ARGV[1]) then
 end
 return redis.call('HGET',KEYS[1],'data')
 """
+_REDIS_CLAIM_SCRIPT = Script(_REDIS_CLAIM)
 
 _REDIS_SETTLE = """
 if redis.call('HGET',KEYS[1],'owner')==ARGV[1] then
@@ -1201,6 +1203,7 @@ if redis.call('HGET',KEYS[1],'owner')==ARGV[1] then
 end
 return 0
 """
+_REDIS_SETTLE_SCRIPT = Script(_REDIS_SETTLE)
 
 
 class RedisEffectStore:
@@ -1247,8 +1250,8 @@ class RedisEffectStore:
         return self._decode(self.client.hget(self._key(key), "data"))
 
     def claim(self, record: EffectRecord, ttl: float, expect: str | None, /) -> EffectRecord | None:
-        found = self.client.eval(
-            _REDIS_CLAIM,
+        found = _REDIS_CLAIM_SCRIPT.run(
+            self.client,
             1,
             self._key(record.key),
             expect or "",
@@ -1259,8 +1262,8 @@ class RedisEffectStore:
         return None if found is None or found is False else self._decode(found)
 
     def settle(self, record: EffectRecord, ttl: float, /) -> bool:
-        done = self.client.eval(
-            _REDIS_SETTLE,
+        done = _REDIS_SETTLE_SCRIPT.run(
+            self.client,
             1,
             self._key(record.key),
             record.owner,

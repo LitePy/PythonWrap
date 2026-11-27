@@ -35,6 +35,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any
 
 from python_wrap import _core, _fork
+from python_wrap._scripts import Script
 
 __all__ = [
     "AsyncRedisTokenWindow",
@@ -291,6 +292,7 @@ local ttl=math.ceil((cap/math.max(rate,1e-9)+math.max(blocked-now,0))*1000)+6000
 redis.call('PEXPIRE',KEYS[1],ttl)
 return string.format('%.9f',result)
 """
+_LUA_STEP_SCRIPT = Script(_LUA_STEP)
 
 
 # --------------------------------------------------------------------------- the base
@@ -648,7 +650,8 @@ class SQLiteBudgetBackend:
 def _redis_args(
     name: str, prefix: str, op: str, a: float, b: float, cap: float, rate: float
 ) -> Any:
-    return (_LUA_STEP, 1, f"{prefix}:{name}", op, repr(a), repr(b), repr(cap), repr(rate))
+    """Script arguments after the script itself: numkeys, key, op, a, b, capacity, rate."""
+    return (1, f"{prefix}:{name}", op, repr(a), repr(b), repr(cap), repr(rate))
 
 
 class RedisTokenWindow(SharedTokenWindow):
@@ -682,7 +685,9 @@ class RedisTokenWindow(SharedTokenWindow):
         self.client, self.prefix = client, prefix
 
     def _transact(self, op: str, a: float, b: float, capacity: float, rate: float) -> float:
-        reply = self.client.eval(*_redis_args(self.name, self.prefix, op, a, b, capacity, rate))
+        reply = _LUA_STEP_SCRIPT.run(
+            self.client, *_redis_args(self.name, self.prefix, op, a, b, capacity, rate)
+        )
         return float(reply)
 
 
@@ -715,8 +720,8 @@ class AsyncRedisTokenWindow(SharedTokenWindow):
 
     async def _arun(self, op: str, a: float, b: float, capacity: float, rate: float) -> float:
         try:
-            reply = await self.client.eval(
-                *_redis_args(self.name, self.prefix, op, a, b, capacity, rate)
+            reply = await _LUA_STEP_SCRIPT.arun(
+                self.client, *_redis_args(self.name, self.prefix, op, a, b, capacity, rate)
             )
             return float(reply)
         except Exception as exc:

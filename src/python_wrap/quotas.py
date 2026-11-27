@@ -15,6 +15,7 @@ from typing import Any, TypeVar, cast
 from python_wrap import _core, _fork
 from python_wrap._backend import BackendMonitor
 from python_wrap._runtime import name_digest, seconds, stable_digest
+from python_wrap._scripts import Script
 from python_wrap.errors import RateLimitExceeded
 
 __all__ = ["AsyncRedisWindow", "Quota", "QuotaExhausted", "RedisWindow", "shared_rate_limit"]
@@ -29,6 +30,7 @@ if tonumber(ARGV[3])>0 and redis.call('PTTL',KEYS[1])<0 then
  redis.call('PEXPIRE',KEYS[1],ARGV[3]) end
 return tonumber(ARGV[2])-used
 """
+_QUOTA_SCRIPT = Script(_QUOTA)
 
 
 class QuotaExhausted(RuntimeError):
@@ -90,8 +92,8 @@ class Quota:
         result = monitor.call(
             "take",
             lambda: int(
-                self.client.eval(
-                    _QUOTA,
+                _QUOTA_SCRIPT.run(
+                    self.client,
                     1,
                     self.key,
                     amount,
@@ -131,6 +133,7 @@ if redis.call('ZCARD',KEYS[1])>=tonumber(ARGV[1]) then
 end
 redis.call('ZADD',KEYS[1],now,ARGV[3]); redis.call('PEXPIRE',KEYS[1],ARGV[2]); return 0
 """
+_WINDOW_SCRIPT = Script(_WINDOW)
 
 
 class _WindowConfig:
@@ -164,11 +167,11 @@ class _WindowConfig:
         return float(self._local.acquire(key))
 
     def _eval_args(self, key: Any) -> tuple[Any, ...]:
+        """Script arguments after the script itself: numkeys, key, calls, period, member."""
         # Unkeyed windows keep the store key they have always had (the pickle digest of
         # None); caller-supplied keys use the stable encoding.
         suffix = name_digest(None) if key is None else stable_digest(key)
         return (
-            _WINDOW,
             1,
             self.key + ":" + suffix,
             self.calls,
@@ -198,7 +201,7 @@ class RedisWindow(_WindowConfig):
         """Return zero when admitted, otherwise seconds until the oldest slot expires."""
         return self._monitor.call(
             "acquire",
-            lambda: float(self.client.eval(*self._eval_args(key))) / 1000,
+            lambda: float(_WINDOW_SCRIPT.run(self.client, *self._eval_args(key))) / 1000,
             lambda: self._fallback(key),
         )
 
@@ -258,7 +261,7 @@ class AsyncRedisWindow(_WindowConfig):
         """Return zero when admitted, otherwise seconds until the oldest slot expires."""
 
         async def run() -> float:
-            return float(await self.client.eval(*self._eval_args(key))) / 1000
+            return float(await _WINDOW_SCRIPT.arun(self.client, *self._eval_args(key))) / 1000
 
         return await self._monitor.acall("acquire", run, lambda: self._fallback(key))
 

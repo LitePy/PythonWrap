@@ -270,6 +270,13 @@ assert stats is not None and stats.budget_exhausted > 0
 
 `budget.stats` returns a `RetryBudgetStats` with `requests` and `retries` (in the current window), `rejected` (refused since creation or the last `reset()`) and `allowed` (retries it would grant right now). One budget is thread-safe and can be shared across threads, event loops, `retry` decorators and `retrying` blocks; it never blocks or sleeps. To give every retry in the project the same budget, set it once with `configure(retry={"budget": RetryBudget()})` before decorating; pass `budget=None` to opt a function out.
 
+A budget that lives in Redis (`RedisRetryBudget`, or a preset built with `shared=`) batches
+its deposits: a first attempt is counted in memory and sent with the next batch, at
+`flush_every` deposits or `flush_interval` seconds, whichever comes first. Withdrawals and
+`stats` flush the batch first, so a retry always sees every call made in this process. A
+deposit never raises; if the store is down its count moves to the local budget. An idle
+process can hold up to `flush_every - 1` deposits until its next retry or `stats` read.
+
 !!! tip "One budget per dependency"
     Share a budget between the calls that hit the same service. A budget shared by unrelated services lets a failing one spend the retries the others need.
 

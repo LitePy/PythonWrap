@@ -180,7 +180,9 @@ def test_async_window_matches_sync_window_arguments() -> None:
     window = AsyncRedisWindow(fake, "w", calls=3, period=1.5)
     assert asyncio.run(window.acquire("k")) == 0.0
     script, nkeys, key, calls, period_ms, member = fake.evals[0]
-    sync_args = RedisWindow(object(), "w", calls=3, period=1.5)._eval_args("k")
+    from python_wrap.quotas import _WINDOW
+
+    sync_args = (_WINDOW, *RedisWindow(object(), "w", calls=3, period=1.5)._eval_args("k"))
     assert (script, nkeys, key, calls, period_ms) == sync_args[:5]
     assert isinstance(member, str) and len(member) == 32
     with pytest.raises(ValueError):

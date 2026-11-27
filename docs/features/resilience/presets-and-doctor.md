@@ -81,6 +81,14 @@ purpose. A bare client wraps `RedisBreakerState`, `RedisWindow`, `RedisSemaphore
 Layers built this way report `shared=True`, so PW012 stays quiet. Store failures follow
 [`on_backend_error`](../concurrency/shared-limits.md#when-the-shared-store-is-down).
 
+What `shared=` costs per call: the breaker reads its closed state from Redis at most once
+per `state_ttl` (successes are batched), and the retry budget counts each first attempt
+in memory and sends the deposits in batches (`flush_every=1000` or `flush_interval=1.0`
+seconds), so a deposit costs one round trip per 1000 calls under load, or one per second
+when traffic is slow, instead of one per call. Withdrawals, which happen only on a retry, go
+to Redis at once. Every script runs with `EVALSHA` and is sent in full only after a
+`NOSCRIPT` reply.
+
 ## Explaining a policy
 
 `Policy.explain()` (or `python_wrap.doctor.explain`) lists the layers outermost first with

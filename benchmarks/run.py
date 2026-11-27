@@ -42,9 +42,10 @@ from python_wrap.concurrency import rate_limit, singleflight, throttle, timeout
 from python_wrap.coordination import AsyncRedisSemaphore, RedisSemaphore
 from python_wrap.devtools import deprecate, mock_data
 from python_wrap.logs import audit, log_args
+from python_wrap.presets import http_client
 from python_wrap.quotas import AsyncRedisWindow, RedisWindow, shared_rate_limit
-from python_wrap.retry import retry
-from python_wrap.shared import AsyncRedisBreakerState, RedisBreakerState
+from python_wrap.retry import RetryBudget, retry
+from python_wrap.shared import AsyncRedisBreakerState, RedisBreakerState, RedisRetryBudget
 from python_wrap.timing import timing
 from python_wrap.validation import check_type, enforce_types, validate_args
 
@@ -168,9 +169,12 @@ def _redis_cases(url: str) -> list[Case]:
         ("circuit_breaker", _shared_breaker),
         ("Bulkhead(8)", _shared_bulkhead),
         ("rate_limit", _shared_window),
+        ("retry_budget", _shared_budget),
     ]
+    preset = http_client("bench", shared=client)
     return [
         *(Case(f"{name} (redis)", lambda fn, b=build: b(client)(fn), None) for name, build in rows),
+        Case("http_client (shared)", lambda fn: preset(fn), None),
         Case("memoize (redis hit)", lambda fn: memoize(store=store, ttl=60)(fn), None),
     ]
 
@@ -188,6 +192,11 @@ def _shared_bulkhead(client: Any) -> Callable[[Any], Any]:
 def _shared_window(client: Any) -> Callable[[Any], Any]:
     kind = AsyncRedisWindow if _is_async(client) else RedisWindow
     return shared_rate_limit(kind(client, "bench", calls=10**9, period=1))
+
+
+def _shared_budget(client: Any) -> Callable[[Any], Any]:
+    budget = RetryBudget(ratio=0.2, min_per_second=5, backend=RedisRetryBudget(client, "bench"))
+    return retry(max_attempts=3, delay=0, budget=budget, logger=LOG)
 
 
 def cases() -> list[Case]:

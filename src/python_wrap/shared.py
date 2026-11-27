@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import hashlib
 import math
 import threading
 import uuid
@@ -17,6 +16,7 @@ from typing import Any
 from python_wrap import _core, _fork
 from python_wrap._backend import BackendMonitor
 from python_wrap._runtime import name_digest, seconds
+from python_wrap._scripts import Script
 from python_wrap.coordination import AlreadyRunning, Lease
 from python_wrap.errors import BulkheadFull
 
@@ -129,21 +129,15 @@ return {admitted,state,gen,trial,wait,failures,
 """
 
 
-_BREAKER_SHA = hashlib.sha1(_BREAKER.encode(), usedforsecurity=False).hexdigest()  # Redis script id
-
-
-def _no_script(exc: Exception) -> bool:
-    """True for Redis's NOSCRIPT reply (redis-py: NoScriptError, "No matching script")."""
-    text = str(exc)
-    return type(exc).__name__ == "NoScriptError" or "NOSCRIPT" in text or "No matching" in text
-
+_BREAKER_SCRIPT = Script(_BREAKER)
 
 _BUDGET = """
 local t=redis.call('TIME'); local now=t[1]*1000+math.floor(t[2]/1000)
 local width=tonumber(ARGV[2]); local epoch=math.floor(now/width)
 local op=ARGV[1]
 if op=='deposit' then
- redis.call('HINCRBY',KEYS[1],'r:'..epoch,1); redis.call('PEXPIRE',KEYS[1],width*12); return 1
+ local n=tonumber(ARGV[5] or '1')
+ redis.call('HINCRBY',KEYS[1],'r:'..epoch,n); redis.call('PEXPIRE',KEYS[1],width*12); return 1
 end
 local req,ret=0,0
 local all=redis.call('HGETALL',KEYS[1])
@@ -160,6 +154,8 @@ end
 return 0
 """
 
+_BUDGET_SCRIPT = Script(_BUDGET)
+
 
 class RedisRetryBudget:
     """A `RetryBudget` backend that counts requests and retries in Redis.
@@ -168,6 +164,14 @@ class RedisRetryBudget:
     Redis clock, so every process (and host) draws on one allowance. Keys come from
     ``name``: two services that use the same name share a budget on purpose. Pass it as
     ``RetryBudget(..., backend=RedisRetryBudget(client, "vendor"))``.
+
+    Deposits are counted in memory and sent in batches: at the next deposit once
+    ``flush_every`` are pending or ``flush_interval`` seconds passed since the last flush.
+    Withdrawals and totals flush pending deposits first, so they see every deposit made
+    in this process. A process that goes idle can hold up to ``flush_every - 1`` deposits
+    back until its next withdrawal, which only shifts the ratio slightly. A deposit never
+    raises: if the store is down, its count goes to the local budget instead. The script
+    runs with ``EVALSHA`` and is loaded again on ``NOSCRIPT``.
     """
 
     def __init__(
@@ -178,21 +182,74 @@ class RedisRetryBudget:
         prefix: str = "python-wrap:budget:",
         on_backend_error: str | None = None,
         retry_backend_after: float = 1.0,
+        flush_interval: float = 1.0,
+        flush_every: int = 1000,
     ) -> None:
         if not name:
             raise ValueError("a shared retry budget needs a name")
+        if not math.isfinite(flush_interval) or flush_interval < 0:
+            raise ValueError("flush_interval must be >= 0")
+        if isinstance(flush_every, bool) or not isinstance(flush_every, int) or flush_every < 1:
+            raise ValueError("flush_every must be a positive integer")
         self.client, self.name = client, name
         self.key = prefix + "{" + name_digest(name) + "}"
+        self.flush_interval, self.flush_every = flush_interval, flush_every
         self._monitor = BackendMonitor("budget", name, on_backend_error, retry_backend_after)
+        self._pending = 0
+        self._flushed_at = _core.monotonic()
+        self._lock = _fork.ForkSafeLock()
+        _fork.register(self)
 
-    def _eval(self, budget: Any, op: str) -> Any:
+    def _reset_after_fork(self) -> None:
+        # Pending deposits belong to the parent process, which still sends them.
+        self._pending = 0
+        self._flushed_at = _core.monotonic()
+
+    def _eval(self, budget: Any, op: str, count: int = 1) -> Any:
         width = max(1, math.ceil(budget.window * 1000 / 10))
-        return self.client.eval(_BUDGET, 1, self.key, op, width, budget.ratio, budget._reserve)
+        return _BUDGET_SCRIPT.run(
+            self.client, 1, self.key, op, width, budget.ratio, budget._reserve, count
+        )
+
+    def _take_pending(self) -> int:
+        """Reset the pending count and the flush clock; the caller holds ``_lock``."""
+        count, self._pending = self._pending, 0
+        self._flushed_at = _core.monotonic()
+        return count
+
+    def _flush(self, budget: Any, count: int) -> None:
+        """Send ``count`` deposits. Never raises: a store error counts them locally."""
+        if count <= 0:
+            return
+        if self._monitor._skipping():
+            budget._deposit_local(count)
+            return
+        try:
+            self._eval(budget, "deposit", count)
+        except Exception as exc:
+            self._monitor.failed(exc, "deposit")
+            budget._deposit_local(count)
+        else:
+            self._monitor.succeeded()
+
+    def _flush_pending(self, budget: Any) -> None:
+        with self._lock:
+            count = self._take_pending()
+        self._flush(budget, count)
 
     def deposit(self, budget: Any) -> None:
-        self._monitor.call("deposit", lambda: self._eval(budget, "deposit"), budget._deposit_local)
+        with self._lock:
+            self._pending += 1
+            due = (
+                self._pending >= self.flush_every
+                or _core.monotonic() - self._flushed_at >= self.flush_interval
+            )
+            count = self._take_pending() if due else 0
+        self._flush(budget, count)
 
     def try_withdraw(self, budget: Any) -> bool:
+        self._flush_pending(budget)
+
         def fallback() -> bool:
             return budget._withdraw_local() if self._monitor.mode == "local" else True
 
@@ -203,6 +260,8 @@ class RedisRetryBudget:
         )
 
     def totals(self, budget: Any) -> tuple[int, int]:
+        self._flush_pending(budget)
+
         def local() -> tuple[int, int]:
             with budget._lock:
                 totals: tuple[int, int] = budget._totals(budget._slot()[1])
@@ -343,15 +402,7 @@ class RedisBreakerState:
         return data
 
     def _call(self, args: tuple[Any, ...]) -> Any:
-        evalsha = getattr(self.client, "evalsha", None)
-        if evalsha is None:
-            return self.client.eval(_BREAKER, *args)
-        try:
-            return evalsha(_BREAKER_SHA, *args)
-        except Exception as exc:
-            if not _no_script(exc):
-                raise
-            return self.client.eval(_BREAKER, *args)
+        return _BREAKER_SCRIPT.run(self.client, *args)
 
     def operate(
         self,
@@ -439,15 +490,7 @@ class AsyncRedisBreakerState(RedisBreakerState):
     """
 
     async def _acall(self, args: tuple[Any, ...]) -> Any:
-        evalsha = getattr(self.client, "evalsha", None)
-        if evalsha is None:
-            return await self.client.eval(_BREAKER, *args)
-        try:
-            return await evalsha(_BREAKER_SHA, *args)
-        except Exception as exc:
-            if not _no_script(exc):
-                raise
-            return await self.client.eval(_BREAKER, *args)
+        return await _BREAKER_SCRIPT.arun(self.client, *args)
 
     async def operate(  # type: ignore[override]
         self,

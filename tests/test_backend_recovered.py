@@ -45,8 +45,9 @@ def _operation(kind: str, client: object):
 
         return use
     if kind == "budget":
+        # Deposits are batched in memory, so a withdrawal is the call that reaches the store.
         budget = RetryBudget(backend=RedisRetryBudget(client, f"rec-{tag}"))
-        return budget.deposit
+        return budget.try_withdraw
     raise AssertionError(kind)
 
 

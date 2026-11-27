@@ -365,10 +365,10 @@ class RetryBudget:
             return
         self._deposit_local()
 
-    def _deposit_local(self) -> None:
+    def _deposit_local(self, count: int = 1) -> None:
         with self._lock:
             index, _ = self._slot()
-            self._requests[index] += 1
+            self._requests[index] += count
 
     def try_withdraw(self) -> bool:
         """Take one retry from the budget.

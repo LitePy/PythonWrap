@@ -15,6 +15,7 @@ from typing import Any, TypeVar, cast
 
 from python_wrap import _core, _fork
 from python_wrap._runtime import call_key, seconds
+from python_wrap._scripts import Script
 
 __all__ = [
     "AlreadyRunning",
@@ -104,6 +105,7 @@ local last=redis.call('ZRANGE',KEYS[1],-1,-1,'WITHSCORES')
 redis.call('PEXPIRE',KEYS[1],math.max(1,tonumber(last[2])-now))
 return 1
 """
+_LEASE_SCRIPT = Script(_LEASE)
 
 
 class RedisLock:
@@ -121,8 +123,8 @@ class RedisLock:
     def _call(self, op: str, key: str, token: str, ttl: float, limit: int = 1) -> bool:
         _validate_request(key, token, ttl, limit)
         return bool(
-            self.client.eval(
-                _LEASE, 1, self.prefix + key, op, token, max(1, math.ceil(ttl * 1000)), limit
+            _LEASE_SCRIPT.run(
+                self.client, 1, self.prefix + key, op, token, max(1, math.ceil(ttl * 1000)), limit
             )
         )
 
@@ -152,8 +154,8 @@ class AsyncRedisLock(RedisLock):
     ) -> bool:
         _validate_request(key, token, ttl, limit)
         return bool(
-            await self.client.eval(
-                _LEASE, 1, self.prefix + key, op, token, max(1, math.ceil(ttl * 1000)), limit
+            await _LEASE_SCRIPT.arun(
+                self.client, 1, self.prefix + key, op, token, max(1, math.ceil(ttl * 1000)), limit
             )
         )
 

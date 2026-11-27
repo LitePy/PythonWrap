@@ -9,6 +9,7 @@ import socket
 import subprocess
 import tempfile
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -24,9 +25,15 @@ from python_wrap import (
     RedisLock,
     RedisStore,
     RedisWindow,
+    RetryBudget,
     idempotent,
     memoize,
 )
+from python_wrap._scripts import Script
+from python_wrap.coordination import _LEASE_SCRIPT
+from python_wrap.llm_shared import _LUA_STEP_SCRIPT, RedisTokenWindow
+from python_wrap.quotas import _WINDOW_SCRIPT
+from python_wrap.shared import _BUDGET, _BUDGET_SCRIPT, RedisRetryBudget
 
 
 class Client:
@@ -498,3 +505,86 @@ def test_open_breaker_rejects_locally_with_few_store_commands(redis_client):
         with pytest.raises(CircuitOpenError):
             breaker.call(lambda: "never")
     assert rec.commands - before < 10
+
+
+def _name(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:10]}"
+
+
+class ShaClient(Client):
+    """`Client` with ``EVALSHA``, so the library takes the hash path first."""
+
+    def evalsha(self, sha, count, *args):
+        return self.execute("EVALSHA", sha, count, *args)
+
+    def loaded(self, script: Script) -> bool:
+        return self.execute("SCRIPT", "EXISTS", script.sha) == [1]
+
+
+def test_budget_script_deposit_withdraw_totals(redis_client):
+    backend = RedisRetryBudget(redis_client, _name("budget-live"))
+    budget = RetryBudget(ratio=0.5, min_per_second=0, window=10, backend=backend)
+    for _ in range(4):
+        budget.deposit()
+    assert backend.totals(budget) == (4, 0)  # totals flushes the batched deposits
+    assert [budget.try_withdraw() for _ in range(3)] == [True, True, False]
+    assert backend.totals(budget) == (4, 2)
+    assert budget.stats.requests == 4 and budget.stats.retries == 2
+
+
+def test_budget_deposit_count_argument_defaults_to_one(redis_client):
+    backend = RedisRetryBudget(redis_client, _name("budget-count"))
+    width, ratio, reserve = 1000, 0.2, 0
+    # An old caller sends four arguments and counts one; a new one sends a count.
+    assert redis_client.eval(_BUDGET, 1, backend.key, "deposit", width, ratio, reserve) == 1
+    assert redis_client.eval(_BUDGET, 1, backend.key, "deposit", width, ratio, reserve, 3) == 1
+    assert redis_client.eval(_BUDGET, 1, backend.key, "totals", width, ratio, reserve) == [4, 0]
+
+
+def test_budget_slots_expire(redis_client):
+    backend = RedisRetryBudget(redis_client, _name("budget-expire"))
+    budget = RetryBudget(ratio=0.5, min_per_second=0, window=0.3, backend=backend)
+    budget.deposit()
+    assert backend.totals(budget) == (1, 0)
+    time.sleep(0.6)  # the hash expires twelve slots after its last write
+    assert backend.totals(budget) == (0, 0)
+
+
+def test_budget_shared_between_two_clients(redis_client):
+    name = _name("budget-share")
+    first = RedisRetryBudget(Client(redis_client.path), name)
+    second = RedisRetryBudget(Client(redis_client.path), name)
+    # ratio 0 and a reserve of 0.2 * 10 = 2 retries: both budgets draw on one reserve.
+    a = RetryBudget(ratio=0, min_per_second=0.2, window=10, backend=first)
+    b = RetryBudget(ratio=0, min_per_second=0.2, window=10, backend=second)
+    assert a.try_withdraw() and b.try_withdraw()
+    assert not a.try_withdraw()
+    assert b.stats.retries == 2 and a.stats.rejected == 1
+
+
+def test_scripts_reload_on_noscript(redis_client):
+    client = ShaClient(redis_client.path)
+    client.execute("SCRIPT", "FLUSH")
+    # Each script runs once, the server forgets it, and the next call must reload it.
+    window = RedisWindow(client, _name("reload-window"), calls=2, period=1)
+    assert window.acquire() == 0
+    assert client.loaded(_WINDOW_SCRIPT)
+    client.execute("SCRIPT", "FLUSH")
+    assert window.acquire() == 0 and client.loaded(_WINDOW_SCRIPT)
+
+    lock = RedisLock(client, _name("reload-lease") + ":")
+    assert lock.acquire("key", "t1", 5)
+    client.execute("SCRIPT", "FLUSH")
+    assert lock.renew("key", "t1", 5) and client.loaded(_LEASE_SCRIPT)
+
+    backend = RedisRetryBudget(client, _name("reload-budget"), flush_every=1)
+    budget = RetryBudget(ratio=0.5, min_per_second=0, window=10, backend=backend)
+    budget.deposit()
+    client.execute("SCRIPT", "FLUSH")
+    budget.deposit()  # the deposit reloads the script and counts both requests
+    assert backend.totals(budget) == (2, 0) and client.loaded(_BUDGET_SCRIPT)
+
+    tokens = RedisTokenWindow(client, _name("reload-tokens"), prefix="python-wrap:tokens")
+    assert tokens.reserve(1, 10, 1) == 0
+    client.execute("SCRIPT", "FLUSH")
+    assert tokens.reserve(1, 10, 1) == 0 and client.loaded(_LUA_STEP_SCRIPT)

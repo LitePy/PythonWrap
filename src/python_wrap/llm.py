@@ -59,6 +59,7 @@ from typing import TYPE_CHECKING, Any, Literal, ParamSpec, Protocol, TypeVar, ca
 
 from python_wrap import _core, _fork
 from python_wrap._runtime import stable_digest
+from python_wrap._scripts import Script
 from python_wrap.circuit import CircuitBreaker
 from python_wrap.errors import CircuitOpenError, PythonWrapError, RateLimitExceeded, TimeoutExpired
 from python_wrap.retry import RetryBudget, retry, retry_after_header
@@ -747,6 +748,7 @@ if tonumber(ARGV[3])>0 and redis.call('PTTL',KEYS[1])<0 then
  redis.call('PEXPIRE',KEYS[1],ARGV[3]) end
 return {t, tostring(u)}
 """
+_REDIS_ADD_SCRIPT = Script(_REDIS_ADD)
 
 
 class RedisBudgetBackend:
@@ -772,7 +774,7 @@ class RedisBudgetBackend:
 
     def add(self, key: str, tokens: int, usd: float, ttl: float | None) -> tuple[int, float]:
         millis = 0 if ttl is None else max(1, math.ceil(ttl * 1000))
-        result = self.client.eval(_REDIS_ADD, 1, self._key(key), tokens, repr(usd), millis)
+        result = _REDIS_ADD_SCRIPT.run(self.client, 1, self._key(key), tokens, repr(usd), millis)
         return int(result[0]), float(result[1])
 
     def get(self, key: str) -> tuple[int, float]:
