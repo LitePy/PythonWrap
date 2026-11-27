@@ -3,6 +3,12 @@
 Default limiters, breakers and bulkheads are in-process. Optional Redis backends extend
 coordination across workers; they take a client created by your application.
 
+When a shared store is down, breakers, rate windows, quotas, bulkheads and retry budgets
+raise by default (`on_backend_error="raise"`). Caches allow, and token windows fall back to
+a local bucket; see [store-down rules](#when-the-shared-store-is-down). Release 0.5.0 changes
+the default for these backends to `"local"`; set `configure(backend_errors="raise")` to keep
+today's behaviour after upgrading.
+
 ## A run quota
 
 ```python
@@ -159,6 +165,12 @@ Every shared backend takes the same option, `on_backend_error`:
 | `"local"` | Use this process's own breaker, window, quota or bulkhead cap until the store answers. |
 | `"allow"` | Admit the call and skip accounting. |
 
+Caches take `on_backend_error` too: `"allow"` (a miss, writes dropped) is their default, and
+`"local"` behaves like `"allow"`. Token windows default to `"local"`. Leases
+(`Lease(..., on_backend_error="allow")`) enter without the lease and set `degraded`; memoize
+uses that to compute the value when its lock store is down. `Lease` itself defaults to
+`"raise"`, which `idempotent` and `single_instance` keep.
+
 <!-- skip -->
 ```python
 from python_wrap import CircuitBreaker, configure
@@ -170,10 +182,11 @@ breaker = CircuitBreaker(name="vendor", backend=RedisBreakerState(client),
 ```
 
 The first error logs a WARNING and emits `backend.error` (fields `backend`, `operation`, `error`); the next
-success emits `backend.recovered`. While a fallback is active `health.summary()` reports
-`degraded`. Idempotency result stores always raise. `RedisStore` keeps `fail_open`
-(`True` is `"allow"`, `False` is `"raise"`); `RedisSource` takes `on_backend_error` and
-answers its `default`.
+success emits `backend.recovered`. Repeated failures while the store stays down log one
+WARNING per interval, not one per call. While a fallback is active `health.summary()` reports
+`degraded`. Idempotency result stores always raise. `RedisStore` and `AsyncRedisStore` keep
+`fail_open` as a deprecated alias (removed in 0.6.0; `True` is `"allow"`, `False` is `"raise"`);
+`RedisSource` takes `on_backend_error` and answers its `default`.
 
 See [quotas API](../../api/quotas.md), [shared backends API](../../api/shared.md),
 and [bulkhead API](../../api/bulkhead.md).

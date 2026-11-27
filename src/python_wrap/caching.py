@@ -1010,6 +1010,7 @@ def memoize(
                 ttl=lock_ttl,
                 wait=wait,
                 timeout=lock_wait if wait else None,
+                on_backend_error="allow",
             )
 
         def cached_outcome(b: Any, k: Hashable) -> tuple[bool, Any]:

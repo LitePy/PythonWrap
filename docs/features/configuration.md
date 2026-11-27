@@ -55,7 +55,7 @@ dependency during an incident. See [named policies](resilience/named-policies.md
 | `retry` | Dict of defaults for `retry` and `retrying`: `max_attempts`, `delay`, `backoff`, `max_delay`, `jitter`, `max_time`, `log_level`, `budget` (one shared `RetryBudget`). |
 | `redact` | Replaces the built-in `DEFAULT_REDACT` list for `log_args` and `audit`. `None` restores it. |
 | `redact_extra` | Names **added** to the redaction list (the built-ins stay), for `log_args` and `audit`. |
-| `backend_errors` | Default `on_backend_error` for shared backends: `"raise"`, `"local"` or `"allow"`. |
+| `backend_errors` | Default `on_backend_error` for shared backends: `"raise"`, `"local"` or `"allow"`. Covers breakers, windows, quotas, bulkheads, budgets, caches and token windows. Caches and token windows keep their own built-in defaults (`"allow"` and `"local"`) when this is unset. |
 | `shared` | Redis client or `SharedBackends` used by presets and `PolicyRegistry` when a policy names no backend. |
 | `cache_codec` | Default codec for sync and async Redis stores built without `dumps=`/`loads=`: `"json"`, `("signed-pickle", ENV_NAME)` (secret read from that environment variable) or a `(dumps, loads)` pair. |
 

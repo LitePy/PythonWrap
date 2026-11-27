@@ -29,7 +29,7 @@ from collections.abc import Awaitable, Callable, Hashable
 from typing import Any, Protocol, TypeVar, runtime_checkable
 
 from python_wrap import _core, _fork
-from python_wrap._backend import BackendMonitor
+from python_wrap._backend import _NOT_GIVEN, BackendMonitor, resolve_mode
 from python_wrap._runtime import name_digest, stable_digest
 from python_wrap.caching import (
     _TAG_PREFIX,
@@ -184,7 +184,11 @@ class AsyncRedisStore:
         dumps: Serializer for entries; defaults to pickle.
         loads: Deserializer matching dumps.
         key_format: Optional function turning a cache key into a stable external key.
-        fail_open: Treat backend errors as misses/no-ops and log them, rather than raise.
+        on_backend_error: ``"allow"`` (a miss; writes are dropped), ``"raise"`` or ``"local"``
+            (same as ``"allow"`` for a cache). Defaults to ``configure(backend_errors=)``, then
+            ``"allow"``. Every error emits ``backend.error``.
+        fail_open: Deprecated alias (removed in 0.6.0): ``True`` is ``"allow"``, ``False``
+            is ``"raise"``. Ignored when ``on_backend_error`` is given.
 
     Raises:
         ValueError: If ``prefix`` is empty.
@@ -198,7 +202,8 @@ class AsyncRedisStore:
         dumps: Callable[[Any], bytes] | None = None,
         loads: Callable[[bytes], Any] | None = None,
         key_format: Callable[[Hashable], str] | None = None,
-        fail_open: bool = True,
+        on_backend_error: str | None = None,
+        fail_open: Any = _NOT_GIVEN,
         retry_backend_after: float = 1.0,
         version: int | None = None,
     ) -> None:
@@ -222,10 +227,11 @@ class AsyncRedisStore:
         self.dumps, self.loads = dumps or pickle.dumps, loads or pickle.loads
         # Plain pickle on a shared store: doctor reports it (PW026).
         self.implicit_pickle = self.dumps is pickle.dumps
-        self.key_format, self.fail_open = key_format, fail_open
-        self._monitor = BackendMonitor(
-            "cache", prefix, "allow" if fail_open else "raise", retry_backend_after
-        )
+        mode = resolve_mode(on_backend_error, fail_open, type(self).__name__, "allow")
+        mode = "allow" if mode == "local" else mode  # a miss is already the local answer
+        self.key_format, self.on_backend_error = key_format, mode
+        self.fail_open = mode != "raise"  # derived; idempotency and web read it
+        self._monitor = BackendMonitor("cache", prefix, mode, retry_backend_after)
 
     def _key(self, key: Hashable) -> str:
         if self.key_format:
@@ -614,6 +620,7 @@ def amemoize(
                 ttl=lock_ttl,
                 wait=wait,
                 timeout=lock_wait if wait else None,
+                on_backend_error="allow",
             )
 
         async def compute(k: Hashable, args: Any, kwargs: Any, refreshing: bool = False) -> Any:

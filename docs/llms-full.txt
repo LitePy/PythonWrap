@@ -2414,7 +2414,7 @@ Every worker must use the same `tokens_per_minute`; the window name picks the bu
 
 #### When storage fails
 
-By default a window **fails open**: if the file is locked or Redis is unreachable it emits `rate_limit.store_error` and uses a private in-memory bucket for that call, so an outage degrades to per-process limiting instead of stopping every LLM call. Pass `fail_open=False` to raise instead.
+By default a token window uses `on_backend_error="local"`: if the file is locked or Redis is unreachable it emits `backend.error` (and the older `rate_limit.store_error`, removed in 0.6.0) and uses a private in-memory bucket for that call, so an outage degrades to per-process limiting instead of stopping every LLM call. Pass `on_backend_error="allow"` to admit calls without accounting, or `on_backend_error="raise"` to raise. The `fail_open=` argument still works but is deprecated (removed in 0.6.0). `configure(backend_errors=...)` sets the default for windows built without an explicit mode.
 
 #### Backing off together
 
@@ -4263,7 +4263,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   `RedisLock` for ``redis.asyncio`` clients: every round trip is awaited, not threaded.
 - `python_wrap.AsyncRedisSemaphore`: `AsyncRedisSemaphore(client: Any, prefix: str = 'python-wrap:lease:')`
   `AsyncRedisLock` with capacity supplied by Lease(limit=...).
-- `python_wrap.AsyncRedisStore`: `AsyncRedisStore(client: Any, prefix: str, *, dumps: Callable[[Any], bytes] | None = None, loads: Callable[[bytes], Any] | None = None, key_format: Callable[[Hashable], str] | None = None, fail_open: bool = True, retry_backend_after: float = 1.0, version: int | None = None)`
+- `python_wrap.AsyncRedisStore`: `AsyncRedisStore(client: Any, prefix: str, *, dumps: Callable[[Any], bytes] | None = None, loads: Callable[[bytes], Any] | None = None, key_format: Callable[[Hashable], str] | None = None, on_backend_error: str | None = None, fail_open: Any = <unset>, retry_backend_after: float = 1.0, version: int | None = None)`
   A namespaced `AsyncCacheStore` for ``redis.asyncio``-compatible clients.
 - `python_wrap.AsyncRedisWindow`: `AsyncRedisWindow(client: Any, key: str, *, calls: int, period: float | str, on_backend_error: str | None = None, retry_backend_after: float = 1.0)`
   `RedisWindow` for ``redis.asyncio`` clients: the round trip is awaited, not threaded.
@@ -4285,7 +4285,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Pending includes records currently being written; failures are counted separately.
 - `python_wrap.Buffered`: `Buffered(func: Callable[[list[Any]], Any], *, max_size: int = 200, flush_interval: float = 1, max_queue: int = 10000, on_full: str = 'drop', drain_on_exit: float = 3, on_error: str = 'continue', logger: Any = None, journal: BufferJournal | None = None)`
   A synchronous batch callable with submit/flush/close/disable/stats controls.
-- `python_wrap.Bulkhead`: `Bulkhead(max_concurrent: int, *, max_waiting: int | None = None, timeout: float | None = None, name: str | None = None, backend: Any = None, ttl: float = 60)`
+- `python_wrap.Bulkhead`: `Bulkhead(max_concurrent: int, *, max_waiting: int | None = None, timeout: float | None = None, name: str | None = None, backend: Any = None, ttl: float = 60, on_backend_error: str | None = None, retry_backend_after: float = 1.0)`
   Allow at most `max_concurrent` calls at once; reject when too many are waiting.
 - `python_wrap.BulkheadFull`: `BulkheadFull(message: str, *, name: str | None, max_concurrent: int)`
   A bulkhead is at capacity: its wait queue is full, or waiting for a slot timed out.
@@ -4331,7 +4331,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   What to retry, how long to wait, and when to stop, for HTTP calls.
 - `python_wrap.INJECTED`
   Constant: INJECTED
-- `python_wrap.Lease`: `Lease(key: str, *, backend: Any = None, ttl: float | str = 60, limit: int = 1, wait: bool = False, timeout: float | None = None, renew: bool = True)`
+- `python_wrap.Lease`: `Lease(key: str, *, backend: Any = None, ttl: float | str = 60, limit: int = 1, wait: bool = False, timeout: float | None = None, renew: bool = True, on_backend_error: str | None = None)`
   Single-use sync/async lease context with renewal and bounded acquisition wait.
 - `python_wrap.LeaseLost`
   A lease expired or could not be renewed while work was running.
@@ -4387,7 +4387,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   The same atomic lease backend, with capacity supplied by Lease(limit=...).
 - `python_wrap.RedisSource`: `RedisSource(client: Any, prefix: str = 'python-wrap:switch:', *, default: bool = True, on_backend_error: str | None = None, retry_backend_after: float = 1.0)`
   Read a boolean flag from a supplied Redis client.
-- `python_wrap.RedisStore`: `RedisStore(client: Any, prefix: str, *, dumps: Callable[[Any], bytes] | None = None, loads: Callable[[bytes], Any] | None = None, key_format: Callable[[Hashable], str] | None = None, fail_open: bool = True, retry_backend_after: float = 1.0, version: int | None = None)`
+- `python_wrap.RedisStore`: `RedisStore(client: Any, prefix: str, *, dumps: Callable[[Any], bytes] | None = None, loads: Callable[[bytes], Any] | None = None, key_format: Callable[[Hashable], str] | None = None, on_backend_error: str | None = None, fail_open: Any = <unset>, retry_backend_after: float = 1.0, version: int | None = None)`
   A namespaced `CacheStore` with opaque hashed keys and configurable serialization.
 - `python_wrap.RedisWindow`: `RedisWindow(client: Any, key: str, *, calls: int, period: float | str, on_backend_error: str | None = None, retry_backend_after: float = 1.0)`
   Atomic sliding-window admission using the Redis server's clock.
@@ -5029,17 +5029,17 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   LLM fault rules that act on HTTP exchanges; reach it as ``chaos.llm_http``.
 - `python_wrap.llm_shared`
   Token limits and budgets shared by several worker processes.
-- `python_wrap.llm_shared.AsyncRedisTokenWindow`: `AsyncRedisTokenWindow(client: Any, name: str = 'tokens', *, prefix: str = 'python-wrap:tokens', fail_open: bool = True)`
+- `python_wrap.llm_shared.AsyncRedisTokenWindow`: `AsyncRedisTokenWindow(client: Any, name: str = 'tokens', *, prefix: str = 'python-wrap:tokens', on_backend_error: str | None = None, fail_open: Any = <unset>)`
   `RedisTokenWindow` for ``redis.asyncio`` clients: round trips are awaited.
 - `python_wrap.llm_shared.RateLimitHint`: `RateLimitHint(remaining_tokens: float | None = None, reset_seconds: float | None = None, retry_after: float | None = None)`
   What a provider's rate-limit headers said, in plain numbers.
-- `python_wrap.llm_shared.RedisTokenWindow`: `RedisTokenWindow(client: Any, name: str = 'tokens', *, prefix: str = 'python-wrap:tokens', fail_open: bool = True)`
+- `python_wrap.llm_shared.RedisTokenWindow`: `RedisTokenWindow(client: Any, name: str = 'tokens', *, prefix: str = 'python-wrap:tokens', on_backend_error: str | None = None, fail_open: Any = <unset>)`
   A `SharedTokenWindow` on Redis, shared by every worker on every host.
 - `python_wrap.llm_shared.SQLiteBudgetBackend`: `SQLiteBudgetBackend(path: str | os.PathLike[str], *, timeout: float = 10.0)`
   A `python_wrap.llm.BudgetBackend` in SQLite: one budget shared by local processes.
-- `python_wrap.llm_shared.SQLiteTokenWindow`: `SQLiteTokenWindow(path: str | os.PathLike[str], name: str = 'tokens', *, timeout: float = 10.0, fail_open: bool = True)`
+- `python_wrap.llm_shared.SQLiteTokenWindow`: `SQLiteTokenWindow(path: str | os.PathLike[str], name: str = 'tokens', *, timeout: float = 10.0, on_backend_error: str | None = None, fail_open: Any = <unset>)`
   A `SharedTokenWindow` in one SQLite file, shared by processes on one host.
-- `python_wrap.llm_shared.SharedTokenWindow`: `SharedTokenWindow(name: str = 'tokens', *, fail_open: bool = True)`
+- `python_wrap.llm_shared.SharedTokenWindow`: `SharedTokenWindow(name: str = 'tokens', *, on_backend_error: str | None = None, fail_open: Any = <unset>)`
   A token bucket held in shared storage; the base of the concrete windows.
 - `python_wrap.llm_shared.parse_rate_limit_headers`: `parse_rate_limit_headers(headers: Any) -> RateLimitHint`
   Read token-window hints from provider response headers; never raises.

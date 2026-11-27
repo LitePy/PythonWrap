@@ -21,10 +21,48 @@ T = TypeVar("T")
 BACKEND_ERROR_MODES = ("raise", "local", "allow")
 
 
-def default_mode() -> str:
-    from python_wrap.config import get_config
+_NOT_GIVEN: Any = object()
+"""Sentinel for an argument that was not passed (so ``None`` stays a valid value)."""
 
-    return str(get_config()["backend_errors"] or "raise")
+_project_default: str | None = None
+"""Mirror of ``configure(backend_errors=)``; kept in step by `python_wrap.config`."""
+
+
+def _set_default(value: str | None) -> None:
+    """Called by `python_wrap.config` whenever the configuration changes."""
+    global _project_default
+    _project_default = value
+
+
+def default_mode() -> str:
+    """The mode used when a backend was built with no explicit mode."""
+    return _project_default or "raise"
+
+
+def resolve_mode(on_backend_error: str | None, fail_open: Any, owner: str, default: str) -> str:
+    """Resolve a backend's mode: explicit argument, deprecated ``fail_open``, project default.
+
+    ``default`` applies when neither is given and nothing is configured. ``fail_open`` is
+    deprecated (removed in 0.6.0): ``True`` maps to ``allow``, ``False`` to ``raise``, and
+    it is ignored when ``on_backend_error`` is given (but still warns).
+    Call it directly from the constructor so the warning points at the caller.
+    """
+    if fail_open is not _NOT_GIVEN:
+        import warnings
+
+        warnings.warn(
+            f"{owner}(fail_open=) is deprecated and is removed in 0.6.0; "
+            "pass on_backend_error='allow' or on_backend_error='raise' instead",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+    if on_backend_error is not None:
+        if on_backend_error not in BACKEND_ERROR_MODES:
+            raise ValueError(f"on_backend_error must be one of {BACKEND_ERROR_MODES}")
+        return on_backend_error
+    if fail_open is not _NOT_GIVEN:
+        return "allow" if fail_open else "raise"
+    return _project_default or default
 
 
 class BackendMonitor:
@@ -47,6 +85,7 @@ class BackendMonitor:
         self._mode = on_backend_error
         self.retry_backend_after = retry_backend_after
         self._until = 0.0
+        self._logged_until = 0.0
         self._down = False
         self._lock = _fork.ForkSafeLock()
         _fork.register(self)
@@ -56,7 +95,7 @@ class BackendMonitor:
             health.register(f"backend:{kind}:{name}", self)
 
     def _reset_after_fork(self) -> None:
-        self._until, self._down = 0.0, False
+        self._until, self._logged_until, self._down = 0.0, 0.0, False
 
     @property
     def mode(self) -> str:
@@ -70,17 +109,23 @@ class BackendMonitor:
         return self.mode != "raise" and time.monotonic() < self._until
 
     def failed(self, exc: BaseException, operation: str) -> None:
+        now = time.monotonic()
         with self._lock:
             self._down = True
-            self._until = time.monotonic() + self.retry_backend_after
-        _core.get_logger(None).warning(
-            "%s backend %r: %s failed (%s); on_backend_error=%s",
-            self.kind,
-            self.name,
-            operation,
-            type(exc).__name__,
-            self.mode,
-        )
+            self._until = now + self.retry_backend_after
+            # A dead store fails every call; one warning per interval is enough.
+            log = now >= self._logged_until
+            if log:
+                self._logged_until = now + max(self.retry_backend_after, 1.0)
+        if log:
+            _core.get_logger(None).warning(
+                "%s backend %r: %s failed (%s); on_backend_error=%s",
+                self.kind,
+                self.name,
+                operation,
+                type(exc).__name__,
+                self.mode,
+            )
         _core.emit(
             "backend.error",
             self.name,

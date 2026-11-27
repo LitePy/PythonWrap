@@ -113,15 +113,34 @@ class Quota:
             with self._lock:
                 used = self._used
         else:
-            used = int(self.client.get(self.key) or 0)
+            assert self._monitor is not None
+            used = self._monitor.call(
+                "remaining",
+                lambda: int(self.client.get(self.key) or 0),
+                self._fallback_used,
+            )
         return max(0, self.limit - used)
+
+    def _fallback_used(self) -> int:
+        """Usage when the store is down: the local counter in "local" mode, else none."""
+        assert self._monitor is not None
+        if self._monitor.mode != "local":
+            return 0
+        with self._lock:
+            return self._used
 
     def reset(self) -> None:
         if self.client is None:
             with self._lock:
                 self._used = 0
-        else:
-            self.client.delete(self.key)
+            return
+
+        def clear_local() -> None:
+            with self._lock:
+                self._used = 0
+
+        assert self._monitor is not None
+        self._monitor.call("reset", lambda: self.client.delete(self.key), clear_local)
 
 
 _WINDOW = """

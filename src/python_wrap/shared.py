@@ -607,6 +607,18 @@ class SharedBulkhead:
             return self._local_admit(threading.get_ident())
         lease = self._lease()
         try:
+            self._enter(lease)
+        except BulkheadFull:
+            raise
+        except Exception as exc:  # a store error, first attempt or while queued
+            self._store_down(exc)
+            return self._local_admit(threading.get_ident())
+        self._monitor.succeeded()
+        self._admitted(lease, threading.get_ident())
+
+    def _enter(self, lease: Lease) -> None:
+        """Acquire ``lease``, queueing up to ``max_waiting`` while the backend is full."""
+        try:
             lease.__enter__()
         except AlreadyRunning:
             self._queued()
@@ -618,11 +630,6 @@ class SharedBulkhead:
             finally:
                 with self._lock:
                     self._waiting -= 1
-        except Exception as exc:
-            self._store_down(exc)
-            return self._local_admit(threading.get_ident())
-        self._monitor.succeeded()
-        self._admitted(lease, threading.get_ident())
 
     def release(self, typ: Any = None, exc: Any = None, tb: Any = None) -> None:
         stack = self._stack.get()
@@ -649,6 +656,18 @@ class SharedBulkhead:
             return self._local_admit(asyncio.current_task())
         lease = self._lease()
         try:
+            await self._aenter(lease)
+        except BulkheadFull:
+            raise
+        except Exception as exc:  # a store error, first attempt or while queued
+            self._store_down(exc)
+            return self._local_admit(asyncio.current_task())
+        self._monitor.succeeded()
+        self._admitted(lease, asyncio.current_task())
+
+    async def _aenter(self, lease: Lease) -> None:
+        """Async `_enter`."""
+        try:
             await lease.__aenter__()
         except AlreadyRunning:
             self._queued()
@@ -660,11 +679,6 @@ class SharedBulkhead:
             finally:
                 with self._lock:
                     self._waiting -= 1
-        except Exception as exc:
-            self._store_down(exc)
-            return self._local_admit(asyncio.current_task())
-        self._monitor.succeeded()
-        self._admitted(lease, asyncio.current_task())
 
     async def release_async(self, typ: Any = None, exc: Any = None, tb: Any = None) -> None:
         stack = self._stack.get()

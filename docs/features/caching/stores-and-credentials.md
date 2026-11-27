@@ -17,7 +17,7 @@ from python_wrap.stores import signed_pickle_codec
 client = redis.Redis(socket_timeout=2, socket_connect_timeout=2)
 dumps, loads = signed_pickle_codec(b"replace-with-a-secret-at-least-16-bytes")
 store = RedisStore(client, prefix="myapp:price:", version=1,
-                   dumps=dumps, loads=loads, fail_open=False)
+                   dumps=dumps, loads=loads, on_backend_error="raise")
 
 @memoize(store=store, ttl=300)
 def price(sku: str) -> float:
@@ -64,14 +64,19 @@ Redis and codec failures fall into three groups:
 
 | Situation | Result |
 | --- | --- |
-| Redis client error (connection, timeout, server error) | Store outage: `fail_open=True` logs `backend.error` and treats a read as a miss or a write as a no-op. `fail_open=False` raises. |
-| Key cannot be encoded (for example an unsupported argument type) | `TypeError` to the caller. Not a store outage: no `backend.error`, and `fail_open` does not apply. |
+| Redis client error (connection, timeout, server error) | Store outage: `on_backend_error="allow"` (the default) logs `backend.error` and treats a read as a miss or a write as a no-op. `on_backend_error="raise"` raises. `"local"` behaves like `"allow"`. |
+| Key cannot be encoded (for example an unsupported argument type) | `TypeError` to the caller. Not a store outage: no `backend.error`, and `on_backend_error` does not apply. |
 | Stored value cannot be decoded | A miss, with `cache.rejected` and `reason="decode"`; `reason="signature"` for a bad signature. |
 | Value cannot be encoded by `dumps` | The error propagates to the caller. |
 
-Set `fail_open=False` when persistence is part of correctness, especially
+Set `on_backend_error="raise"` when persistence is part of correctness, especially
 for [idempotency](../concurrency/leases-and-idempotency.md#idempotency). The
 async store (`AsyncRedisStore`) follows the same rules.
+
+The mode resolves in this order: the `on_backend_error=` argument, then the deprecated
+`fail_open=` argument (it emits a `DeprecationWarning` and is removed in 0.6.0), then
+`configure(backend_errors=...)`, then `"allow"`. Set `configure(backend_errors="raise")` to make
+every cache built without an explicit mode strict.
 
 ### Cache keys
 
@@ -165,7 +170,7 @@ from python_wrap import RedisLock, RedisStore, invalidate_tags, memoize
 client = Redis()
 
 @memoize(
-    store=RedisStore(client, "orders:", fail_open=False),
+    store=RedisStore(client, "orders:", on_backend_error="raise"),
     ttl=300,
     ttl_jitter=0.1,
     lock=RedisLock(client),

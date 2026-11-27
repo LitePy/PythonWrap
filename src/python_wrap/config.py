@@ -14,7 +14,7 @@ import logging
 from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
-from python_wrap import _core, _fork
+from python_wrap import _backend, _core, _fork
 
 __all__ = ["configure", "configured", "get_config", "reset_config"]
 
@@ -160,6 +160,7 @@ def configure(**defaults: Any) -> None:
         _state.update(clean)
         if "logger" in clean:
             _core._default_logger = clean["logger"]
+        _backend._set_default(_state.get("backend_errors"))
 
 
 def get_config() -> dict[str, Any]:
@@ -203,6 +204,7 @@ def reset_config() -> None:
     with _lock:
         _state.clear()
         _core._default_logger = None
+        _backend._set_default(None)
 
 
 @contextlib.contextmanager
@@ -234,6 +236,7 @@ def configured(**defaults: Any) -> Iterator[None]:
             _state.clear()
             _state.update(saved)
             _core._default_logger = saved.get("logger")
+            _backend._set_default(saved.get("backend_errors"))
 
 
 def retry_default(name: str, value: Any, fallback: Any) -> Any:

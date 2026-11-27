@@ -46,7 +46,7 @@ Every worker must use the same `tokens_per_minute`; the window name picks the bu
 
 ### When storage fails
 
-By default a window **fails open**: if the file is locked or Redis is unreachable it emits `rate_limit.store_error` and uses a private in-memory bucket for that call, so an outage degrades to per-process limiting instead of stopping every LLM call. Pass `fail_open=False` to raise instead.
+By default a token window uses `on_backend_error="local"`: if the file is locked or Redis is unreachable it emits `backend.error` (and the older `rate_limit.store_error`, removed in 0.6.0) and uses a private in-memory bucket for that call, so an outage degrades to per-process limiting instead of stopping every LLM call. Pass `on_backend_error="allow"` to admit calls without accounting, or `on_backend_error="raise"` to raise. The `fail_open=` argument still works but is deprecated (removed in 0.6.0). `configure(backend_errors=...)` sets the default for windows built without an explicit mode.
 
 ### Backing off together
 

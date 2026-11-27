@@ -377,7 +377,17 @@ class Lease:
         wait: bool = False,
         timeout: float | None = None,
         renew: bool = True,
+        on_backend_error: str | None = None,
     ) -> None:
+        """Create a lease. ``on_backend_error`` is ``"raise"`` (the default, also when None:
+        a store outage fails the call) or ``"allow"`` (enter without the lease, set
+        ``degraded`` and skip renewal and release). It never reads ``configure(backend_errors=)``,
+        so ``idempotent`` and ``single_instance`` stay strict unless asked otherwise.
+        """
+        if on_backend_error not in (None, "raise", "allow"):
+            raise ValueError("Lease on_backend_error must be 'raise' or 'allow'")
+        self.on_backend_error = on_backend_error or "raise"
+        self.degraded = False
         self.key = key
         self.backend: Any = backend if backend is not None else _LOCAL
         self.ttl = seconds(ttl)
@@ -416,6 +426,22 @@ class Lease:
             except Exception:
                 logging.getLogger("python_wrap").exception("lease acquire cleanup failed")
             raise
+
+    def _degrade(self, exc: Exception) -> None:
+        """Enter without the lease after a store error (``on_backend_error="allow"``)."""
+        self.degraded = self._active = True
+        logging.getLogger("python_wrap").warning(
+            "lease store failed for %r (%s); entering without the lease",
+            self.key,
+            type(exc).__name__,
+        )
+        _core.emit(
+            "backend.error",
+            self.key,
+            backend="lease",
+            operation="acquire",
+            error=type(exc).__name__,
+        )
 
     def _renew(self) -> None:
         try:
@@ -481,11 +507,21 @@ class Lease:
         self._prepare()
         try:
             start = time.monotonic()
-            while not self._try():
-                left = None if self.timeout is None else self.timeout - (time.monotonic() - start)
-                if not self.wait or (left is not None and left <= 0):
-                    raise AlreadyRunning(self.key)
-                time.sleep(min(0.05, self.ttl / 3, left if left is not None else self.ttl))
+            try:
+                while not self._try():
+                    left = (
+                        None if self.timeout is None else self.timeout - (time.monotonic() - start)
+                    )
+                    if not self.wait or (left is not None and left <= 0):
+                        raise AlreadyRunning(self.key)
+                    time.sleep(min(0.05, self.ttl / 3, left if left is not None else self.ttl))
+            except AlreadyRunning:
+                raise
+            except Exception as exc:
+                if self.on_backend_error != "allow":
+                    raise
+                self._degrade(exc)
+                return self
             self._active = True
             if self.auto_renew:
 
@@ -516,6 +552,9 @@ class Lease:
             return
         if not self._active:
             raise RuntimeError("lease exited without an acquisition")
+        if self.degraded:
+            self._active, self._finished = False, True
+            return
         self._stop.set()
         if self._thread is not None:
             self._thread.join()
@@ -550,11 +589,21 @@ class Lease:
         try:
             loop = asyncio.get_running_loop()
             start = loop.time()
-            while not await self._atry():
-                left = None if self.timeout is None else self.timeout - (loop.time() - start)
-                if not self.wait or (left is not None and left <= 0):
-                    raise AlreadyRunning(self.key)
-                await asyncio.sleep(min(0.05, self.ttl / 3, left if left is not None else self.ttl))
+            try:
+                while not await self._atry():
+                    left = None if self.timeout is None else self.timeout - (loop.time() - start)
+                    if not self.wait or (left is not None and left <= 0):
+                        raise AlreadyRunning(self.key)
+                    await asyncio.sleep(
+                        min(0.05, self.ttl / 3, left if left is not None else self.ttl)
+                    )
+            except AlreadyRunning:
+                raise
+            except Exception as exc:
+                if self.on_backend_error != "allow":
+                    raise
+                self._degrade(exc)
+                return self
             self._active = True
             if self.auto_renew:
 
@@ -582,6 +631,9 @@ class Lease:
             return
         if not self._active:
             raise RuntimeError("lease exited without an acquisition")
+        if self.degraded:
+            self._active, self._finished = False, True
+            return
 
         async def finish() -> bool:
             if self._task is not None:

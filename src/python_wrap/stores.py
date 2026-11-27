@@ -15,7 +15,7 @@ import warnings
 from collections.abc import Callable, Hashable
 from typing import Any
 
-from python_wrap._backend import BackendMonitor
+from python_wrap._backend import _NOT_GIVEN, BackendMonitor, resolve_mode
 from python_wrap._runtime import stable_digest
 
 KEY_FORMAT = "k2:"  # key encoding version: entries written by 0.4.0b1 expire unread
@@ -106,7 +106,11 @@ class RedisStore:
         dumps: Serializer for entries; defaults to pickle (trusted Redis data only).
         loads: Deserializer matching dumps.
         key_format: Optional function turning a cache key into a stable external key.
-        fail_open: Treat backend errors as misses/no-ops and log them, rather than raise.
+        on_backend_error: ``"allow"`` (a miss; writes are dropped), ``"raise"`` or ``"local"``
+            (same as ``"allow"`` for a cache). Defaults to ``configure(backend_errors=)``, then
+            ``"allow"``. Every error emits ``backend.error``.
+        fail_open: Deprecated alias (removed in 0.6.0): ``True`` is ``"allow"``, ``False``
+            is ``"raise"``. Ignored when ``on_backend_error`` is given.
 
     `size()` is unknown (None); `cache_info()` never scans Redis. `clear()` scans only
     this namespace, escaping glob metacharacters, and deletes in bounded batches.
@@ -124,7 +128,8 @@ class RedisStore:
         dumps: Callable[[Any], bytes] | None = None,
         loads: Callable[[bytes], Any] | None = None,
         key_format: Callable[[Hashable], str] | None = None,
-        fail_open: bool = True,
+        on_backend_error: str | None = None,
+        fail_open: Any = _NOT_GIVEN,
         retry_backend_after: float = 1.0,
         version: int | None = None,
     ) -> None:
@@ -147,11 +152,11 @@ class RedisStore:
         # Plain pickle on a shared store lets anyone who can write the namespace run code
         # in every reader; doctor reports it (PW026).
         self.implicit_pickle = self.dumps is pickle.dumps
-        self.key_format, self.fail_open = key_format, fail_open
-        # fail_open=True is "allow" (a miss); False is "raise".
-        self._monitor = BackendMonitor(
-            "cache", prefix, "allow" if fail_open else "raise", retry_backend_after
-        )
+        mode = resolve_mode(on_backend_error, fail_open, type(self).__name__, "allow")
+        mode = "allow" if mode == "local" else mode  # a miss is already the local answer
+        self.key_format, self.on_backend_error = key_format, mode
+        self.fail_open = mode != "raise"  # derived; idempotency and web read it
+        self._monitor = BackendMonitor("cache", prefix, mode, retry_backend_after)
 
     def _key(self, key: Hashable) -> str:
         if self.key_format:

@@ -91,7 +91,7 @@ async def get_price(sku: str) -> dict:
 ```
 
 By default Redis connection or server errors are logged and treated as misses
-(`fail_open=True`); pass `fail_open=False` to raise. An unencodable key raises `TypeError`
+(`on_backend_error="allow"`); pass `on_backend_error="raise"` to raise. An unencodable key raises `TypeError`
 and is not treated as a store outage. A stored value that cannot be decoded is a miss
 (`cache.rejected`, `reason="decode"`). See [stores and credentials](stores-and-credentials.md#failure-modes). `clear()` scans only this store's prefix and deletes in
 batches with `UNLINK`.

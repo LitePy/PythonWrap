@@ -142,6 +142,8 @@ class Bulkhead:
         name: str | None = None,
         backend: Any = None,
         ttl: float = 60,
+        on_backend_error: str | None = None,
+        retry_backend_after: float = 1.0,
     ) -> None:
         if isinstance(max_concurrent, bool) or not isinstance(max_concurrent, int):
             raise ValueError(f"max_concurrent must be an integer, got {max_concurrent!r}")
@@ -164,6 +166,8 @@ class Bulkhead:
                 max_waiting=max_waiting,
                 timeout=timeout,
                 ttl=ttl,
+                on_backend_error=on_backend_error,
+                retry_backend_after=retry_backend_after,
             )
         self.max_concurrent = max_concurrent
         self.max_waiting = max_waiting
