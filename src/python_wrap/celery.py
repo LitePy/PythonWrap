@@ -16,6 +16,7 @@ prefork children, which otherwise each keep their own.
 from __future__ import annotations
 
 import contextvars
+import warnings
 from collections.abc import Sequence
 from typing import Any, NoReturn
 
@@ -470,48 +471,120 @@ def resilient_task(
     return decorate
 
 
+_DEFAULT_SCOPE_WARNED = False
+_SCOPES = (None, "delivery", "arguments")
+
+
+def _warn_default_scope() -> None:
+    global _DEFAULT_SCOPE_WARNED
+    if _DEFAULT_SCOPE_WARNED:
+        return
+    _DEFAULT_SCOPE_WARNED = True
+    warnings.warn(
+        "idempotent_task() without scope= or key= keeps the arguments key in python-wrap "
+        "0.4.x; from 0.5.0 the default is scope='delivery' (one run per task id). Pass "
+        "scope='arguments' to keep today's behaviour or scope='delivery' to adopt the new "
+        "default.",
+        FutureWarning,
+        stacklevel=3,
+    )
+
+
+def _requeues(task: Any) -> int:
+    """How many times this delivery was already re-queued because its key was running."""
+    return int(_header(getattr(task, "request", None), "x_pw_requeues") or 0)
+
+
 def idempotent_task(
     *,
     key: Any = None,
+    scope: str | None = None,
     store: Any = None,
     ttl: float | str = "1d",
     backend: Any = None,
-    lease_ttl: float | str = 600,
+    lease_ttl: float | str = 60,
     requeue_delay: float = 30.0,
+    requeue_limit: int | None = None,
     max_retries: int | None = None,
 ) -> Any:
-    """Run a bound task once per name and arguments, even when the broker delivers it twice.
+    """Run a bound task once per delivery (``scope="delivery"``) or per arguments, even when
+    the broker delivers it twice.
 
     With late acknowledgement a task is delivered again after a worker dies, and a task that
     outlives the visibility timeout is delivered while it still runs. The result is stored
-    under the task name plus its arguments (override with ``key=``): a repeat delivery returns
-    the stored result without running the body, and a delivery that arrives while the first
-    still runs is re-queued after ``requeue_delay`` seconds instead of run.
+    under a key; a repeat delivery returns the stored result without running the body, and a
+    delivery that arrives while the first still runs is re-queued after about
+    ``requeue_delay`` seconds instead of run.
+
+    Scopes:
+
+    - ``"delivery"``: the key is the task's id. Redeliveries and retries of one task run once;
+      two tasks with the same arguments (a periodic job) each run. Needs a task id, so the
+      task must be delivered by the broker (a direct call raises `TypeError`; pass ``key=``).
+    - ``"arguments"``: the key is the task name plus its arguments. Two calls with the same
+      arguments within ``ttl`` are one run: use it only for work that is truly repeated by
+      content.
+    - ``None`` (the 0.4.x default): the arguments key, with a `FutureWarning`. From 0.5.0 the
+      default is ``"delivery"``.
+
+    ``key=`` overrides both scopes.
+
+    Waiting for a running or dead owner does not use the task's own retry allowance: the
+    re-queue passes ``max_retries=request.retries + 1`` and counts its own re-queues in the
+    ``x_pw_requeues`` header, up to ``requeue_limit`` (default: enough for a crashed owner's
+    lease to expire, ``ceil(lease_ttl / requeue_delay) + 2``). Then `AlreadyRunning` is raised.
 
     Use a shared ``store`` (``RedisStore(client, prefix, fail_open=False)``) so every worker
     sees the same results; the default is per process. Same crash gap as `idempotent`: an
     external effect and its recorded result are not one atomic step.
 
     Args:
-        key: ``str`` or ``callable(task, *args, **kwargs)``; default task name + arguments.
+        key: ``str`` or ``callable(task, *args, **kwargs)``; overrides ``scope``.
+        scope: ``"delivery"``, ``"arguments"`` or None (see above).
         store: Result store (see `python_wrap.idempotency.idempotent`).
         ttl: How long a result is kept.
         backend: Shared lease backend (derived from a `RedisStore`).
-        lease_ttl: Lease held while the body runs (renewed automatically).
-        requeue_delay: Countdown for a delivery that finds the task running.
-        max_retries: Overrides the task's ``max_retries`` for that re-queue.
+        lease_ttl: Lease held while the body runs (renewed every third of it). A crashed
+            owner's lease frees after this long.
+        requeue_delay: Base countdown for a delivery that finds the task running (jittered).
+        requeue_limit: Re-queues allowed for one delivery before `AlreadyRunning`.
+        max_retries: Celery ``max_retries`` for the re-queue. Default: the task's own count
+            plus one, so the re-queue never exhausts the task's retries.
     """
     import functools
+    import math
 
-    from python_wrap._runtime import stable_digest
+    from python_wrap._runtime import seconds, stable_digest
     from python_wrap.coordination import AlreadyRunning
     from python_wrap.idempotency import idempotent
+
+    if scope not in _SCOPES:
+        raise ValueError("scope must be 'delivery', 'arguments' or None")
+    if requeue_delay <= 0:
+        raise ValueError("requeue_delay must be positive")
+    if requeue_limit is not None and requeue_limit < 0:
+        raise ValueError("requeue_limit must not be negative")
+    lease_seconds = seconds(lease_ttl)
+    allowed = (
+        requeue_limit if requeue_limit is not None else math.ceil(lease_seconds / requeue_delay) + 2
+    )
+    if scope is None and key is None:
+        _warn_default_scope()
 
     def derive(task: Any, *args: Any, **kwargs: Any) -> str:
         if isinstance(key, str):
             return key
         if key is not None:
             return str(key(task, *args, **kwargs))
+        if scope == "delivery":
+            request_id = getattr(getattr(task, "request", None), "id", None)
+            if not request_id:
+                raise TypeError(
+                    "idempotent_task(scope='delivery') needs a task id: the task was called "
+                    "directly, not delivered by the broker. Call it with .delay() or "
+                    ".apply_async(), or pass key= (or scope='arguments') for a direct call."
+                )
+            return f"celery:{task.name}:id:{request_id}"
         return f"celery:{task.name}:{stable_digest((args, sorted(kwargs.items())))}"
 
     def decorate(func: Any) -> Any:
@@ -525,8 +598,24 @@ def idempotent_task(
             try:
                 return once(*args, **kwargs)
             except AlreadyRunning as exc:
-                retry_task(task, exc, delays=[requeue_delay], max_retries=max_retries)
+                count = _requeues(task)
+                if count >= allowed:
+                    raise
+                countdown = retry_countdown(
+                    task, exc, delays=[requeue_delay], jitter=requeue_delay / 2
+                )
+                limit = max_retries if max_retries is not None else task.request.retries + 1
+                raise task.retry(
+                    exc=exc,
+                    countdown=countdown,
+                    max_retries=limit,
+                    headers={"x_pw_requeues": count + 1},
+                ) from None
 
+        wrapper.__python_wrap_layer__ = (  # type: ignore[attr-defined]
+            "idempotent",
+            {"scope": scope or "arguments", "lease_ttl": lease_seconds},
+        )
         return wrapper
 
     return decorate
@@ -554,6 +643,18 @@ def check_visibility(target: Any, visibility_timeout: float) -> tuple[Any, ...]:
             reason = "a bulkhead queue with no timeout can wait without a bound"
         elif layer.role == "retry" and (s.get("max_time") or 0) > visibility_timeout:
             reason = f"retry max_time {s['max_time']:g}s exceeds the visibility timeout"
+        elif layer.role == "idempotent" and (s.get("lease_ttl") or 0) > visibility_timeout:
+            found.append(
+                Finding(
+                    "PW023",
+                    "warning",
+                    f"idempotent_task lease of {s['lease_ttl']:g}s exceeds the visibility "
+                    f"timeout of {visibility_timeout:g}s: a redelivery after a worker crash "
+                    "finds the lease still held and is re-queued until it expires. Lower "
+                    "lease_ttl below the visibility timeout.",
+                )
+            )
+            continue
         if reason:
             found.append(
                 Finding(

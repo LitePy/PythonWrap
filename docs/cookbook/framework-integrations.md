@@ -162,7 +162,7 @@ install(app)  # soft limit, else hard limit minus hard_margin=5 s, becomes the d
 
 
 @app.task(bind=True, acks_late=True, max_retries=8, time_limit=300)
-@idempotent_task(store=result_store)       # RedisStore(client, "tasks:", fail_open=False)
+@idempotent_task(scope="delivery", store=result_store)  # RedisStore(client, "tasks:", fail_open=False)
 @resilient_task(vendor_policy, delays=[30, 120, 600])
 def sync_orders(self, account_id: int) -> None: ...
 ```
@@ -171,11 +171,45 @@ def sync_orders(self, account_id: int) -> None: ...
   `CircuitOpenError`, `RateLimitExceeded` and `BulkheadFull`, using the error's `retry_after`
   as the countdown. With `requeue_when_limited=True` (default) a blocking limiter raises
   instead of sleeping, so the task waits in the queue and never holds a worker slot.
-- `idempotent_task(key=..., store=..., ttl=...)` keys on task name plus arguments: a second
-  delivery returns the stored result, and a delivery that finds the task running is re-queued
-  after `requeue_delay` seconds instead of run. Use a shared store for a fleet.
+- `idempotent_task(scope=..., store=..., ttl=...)` runs the body once per key. `scope="delivery"`
+  keys on the task's id, so redeliveries and retries of one task run once while two tasks with
+  the same arguments each run. `scope="arguments"` keys on task name plus arguments (the 0.4.x
+  default, with a `FutureWarning`; it becomes `"delivery"` in 0.5.0). `key=` overrides both.
+  A delivery that finds the task running is re-queued after about `requeue_delay` seconds (with
+  jitter); those re-queues are counted in the message headers and do not use the task's own
+  `max_retries`. After `requeue_limit` of them (default enough for a crashed owner's lease to
+  expire) the call raises `AlreadyRunning`. Use a shared store for a fleet.
+  The lease is `lease_ttl=60` seconds by default and renewed while the body runs, so a crashed
+  owner frees it quickly.
 - `check_visibility(policy, visibility_timeout)` reports PW023 for blocking limiters,
-  unbounded bulkhead queues and retry `max_time` that outlive the visibility timeout.
+  unbounded bulkhead queues and retry `max_time` and an `idempotent_task` lease longer than the visibility timeout.
+
+### Idempotent tasks: what runs twice, what does not
+
+`idempotent_task` with `scope="delivery"` is the default to reach for. The table covers the
+cases that matter; a crash between an external effect and its recorded result is the one case
+that can still run an effect twice (see the transactional store for that).
+
+| Situation | `scope="delivery"` | `scope="arguments"` (0.4.x default) |
+|---|---|---|
+| Broker delivers one task id twice (late ack, visibility timeout) | runs once | runs once |
+| Application retries a task after a failure (same id) | runs (a failed run stores no result) | runs (same) |
+| Same task id delivered again while the first run is still going | re-queued, then the stored result | re-queued, then the stored result |
+| Periodic job, same arguments, new task id each time | runs every time | runs once per `ttl` (skips the repeats) |
+| Two independent calls with the same arguments, new ids | both run | the second returns the first result |
+| Worker killed mid-run, task redelivered later | runs after the lease expires (the lease is 60 s by default) | same |
+| Direct call, no task id (tests, eager calls) | `TypeError`: pass `key=` | runs |
+| External effect done, worker killed before the result is stored | runs the effect again | runs the effect again |
+
+<!-- skip -->
+```python
+from python_wrap.celery import idempotent_task
+
+
+@app.task(bind=True, acks_late=True)
+@idempotent_task(scope="delivery", ttl="10m")  # one run per task id, however often delivered
+def sync_orders(self, account_id: int) -> None: ...
+```
 
 ## Worker lifecycle
 

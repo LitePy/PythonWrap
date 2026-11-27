@@ -3734,7 +3734,7 @@ The doctor reports codes PW001 to PW025 (the table lists them by group, not stri
 | PW020 | warning | An `mcp_guard` (or a pydantic-ai / OpenAI Agents SDK tool wrapped by the python-wrap adapters) has no timeout: a hung server or tool holds the agent turn forever. See [Agent frameworks and MCP](../ai/agent-frameworks.md#doctor-checks). |
 | PW021 | warning | An `mcp_guard` retries every tool (`retry=` without `retry_tools=`): a retried MCP write may run twice. |
 | PW022 | warning | `memoize` with a shared store and no `key=` on a function with dict, set or unannotated parameters: equal arguments are keyed alike in every process, but an unsupported object raises `TypeError`. |
-| PW023 | warning | `python_wrap.celery.check_visibility`: a blocking limiter, unbounded bulkhead queue or retry `max_time` can outlive the broker's visibility timeout, so the broker delivers the task again while it still runs. |
+| PW023 | warning | `python_wrap.celery.check_visibility`: a blocking limiter, unbounded bulkhead queue, retry `max_time`, or an `idempotent_task` lease (`lease_ttl`) can outlive the broker's visibility timeout, so the broker delivers the task again while it still runs (for a lease: a redelivery finds the lease held and is re-queued until it expires). |
 | PW024 | warning | A retry layer has no backoff or jitter (`backoff=1` or no `jitter`): callers that fail together retry together, and with `--multiprocess` every worker does. Use `backoff=2, jitter="full"`. |
 | PW025 | warning | A retry on every `Exception` with neither `retry_if=` nor `retry_if_result=`: programming errors and non-transient failures are retried. Narrow `on=` or add a predicate. Fires together with PW003, which also covers a broad `on=` with only `retry_if_result=`. |
 | PW026 | warning | `memoize` with a shared store that uses plain pickle (the implicit default, or `pickle.dumps`): anyone who can write the namespace can run code in every reader. Pass `dumps=`/`loads=` (for example `json_codec()`) or `configure(cache_codec="json")`. See [Shared caches](../caching/stores-and-credentials.md#codecs). |
@@ -4771,8 +4771,8 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Signal subscription handle; close disconnects only this app's handlers.
 - `python_wrap.celery.check_visibility`: `check_visibility(target: Any, visibility_timeout: float) -> tuple[Any, ...]`
   PW023: blocking waits that can outlive the broker's ``visibility_timeout``.
-- `python_wrap.celery.idempotent_task`: `idempotent_task(*, key: Any = None, store: Any = None, ttl: float | str = '1d', backend: Any = None, lease_ttl: float | str = 600, requeue_delay: float = 30.0, max_retries: int | None = None) -> Any`
-  Run a bound task once per name and arguments, even when the broker delivers it twice.
+- `python_wrap.celery.idempotent_task`: `idempotent_task(*, key: Any = None, scope: str | None = None, store: Any = None, ttl: float | str = '1d', backend: Any = None, lease_ttl: float | str = 60, requeue_delay: float = 30.0, requeue_limit: int | None = None, max_retries: int | None = None) -> Any`
+  Run a bound task once per delivery (``scope="delivery"``) or per arguments, even when the broker delivers it twice.
 - `python_wrap.celery.install`: `install(app: Any, *, use_soft_deadline: bool = True, hard_margin: float = 5.0, inherit_deadline: bool = False) -> TaskContext`
   Bind task_id/name and a deadline from the task's time limit around task execution.
 - `python_wrap.celery.resilient_task`: `resilient_task(policy: Any = None, *, requeue_on: tuple[type[BaseException], ...] | None = None, delays: Sequence[float] | None = None, max_retries: int | None = None, requeue_when_limited: bool = True, **schedule: Any) -> Any`

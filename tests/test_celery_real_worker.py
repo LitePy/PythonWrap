@@ -117,3 +117,23 @@ def test_explicit_header_is_not_overwritten(app):
         handle.close()
     assert data["header_request_id"] == "explicit-id"
     assert data["log"]["request_id"] == "explicit-id"
+
+
+def test_task_delivered_twice_runs_once_with_delivery_scope(app):
+    # The killed-worker redelivery is not reproducible in-process, so this checks the part
+    # that is: two messages carrying one task id run the body once under scope="delivery".
+    from python_wrap.celery import idempotent_task
+
+    runs: list[int] = []
+
+    @app.task(name="pw.real.once", bind=True, shared=False)
+    @idempotent_task(scope="delivery", ttl="10m")
+    def once(self, n):
+        runs.append(n)
+        return n * 10
+
+    with start_worker(app, pool="solo", perform_ping_check=False, shutdown_timeout=20):
+        first = app.tasks["pw.real.once"].apply_async((4,), task_id="g15-real-same-id")
+        again = app.tasks["pw.real.once"].apply_async((4,), task_id="g15-real-same-id")
+        assert first.get(timeout=20) == again.get(timeout=20) == 40
+    assert runs == [4]
