@@ -16,7 +16,7 @@ from typing import Any
 
 from python_wrap import _core, _fork
 from python_wrap._backend import BackendMonitor
-from python_wrap._runtime import digest, seconds
+from python_wrap._runtime import name_digest, seconds
 from python_wrap.coordination import AlreadyRunning, Lease
 from python_wrap.errors import BulkheadFull
 
@@ -182,7 +182,7 @@ class RedisRetryBudget:
         if not name:
             raise ValueError("a shared retry budget needs a name")
         self.client, self.name = client, name
-        self.key = prefix + "{" + digest(name) + "}"
+        self.key = prefix + "{" + name_digest(name) + "}"
         self._monitor = BackendMonitor("budget", name, on_backend_error, retry_backend_after)
 
     def _eval(self, budget: Any, op: str) -> Any:
@@ -339,7 +339,7 @@ class RedisBreakerState:
         count: int = 1,
         slow: bool = False,
     ) -> tuple[Any, ...]:
-        key = self.prefix + "{" + digest(breaker.name) + "}"
+        key = self.prefix + "{" + name_digest(breaker.name) + "}"
         return (
             3,
             key,

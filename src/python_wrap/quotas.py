@@ -14,7 +14,7 @@ from typing import Any, TypeVar, cast
 
 from python_wrap import _core, _fork
 from python_wrap._backend import BackendMonitor
-from python_wrap._runtime import digest, seconds
+from python_wrap._runtime import name_digest, seconds, stable_digest
 from python_wrap.errors import RateLimitExceeded
 
 __all__ = ["AsyncRedisWindow", "Quota", "QuotaExhausted", "RedisWindow", "shared_rate_limit"]
@@ -164,10 +164,13 @@ class _WindowConfig:
         return float(self._local.acquire(key))
 
     def _eval_args(self, key: Any) -> tuple[Any, ...]:
+        # Unkeyed windows keep the store key they have always had (the pickle digest of
+        # None); caller-supplied keys use the stable encoding.
+        suffix = name_digest(None) if key is None else stable_digest(key)
         return (
             _WINDOW,
             1,
-            self.key + ":" + digest(key),
+            self.key + ":" + suffix,
             self.calls,
             max(1, math.ceil(self.period * 1000)),
             uuid.uuid4().hex,

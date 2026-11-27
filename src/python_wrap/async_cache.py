@@ -30,7 +30,7 @@ from typing import Any, Protocol, TypeVar, runtime_checkable
 
 from python_wrap import _core, _fork
 from python_wrap._backend import BackendMonitor
-from python_wrap._runtime import digest, stable_digest
+from python_wrap._runtime import name_digest, stable_digest
 from python_wrap.caching import (
     _TAG_PREFIX,
     CacheInfo,
@@ -536,7 +536,7 @@ def amemoize(
         if not tag_async:
             return _tag_versions(names, tag_client)
         try:
-            return {n: _decode(await tag_client.get(_TAG_PREFIX + digest(n))) for n in names}
+            return {n: _decode(await tag_client.get(_TAG_PREFIX + name_digest(n))) for n in names}
         except Exception:  # unknown versions read as a miss
             return None
 
@@ -609,7 +609,7 @@ def amemoize(
             from python_wrap.coordination import Lease
 
             return Lease(
-                f"amemo:{digest(name)}:{stable_digest(k)}",
+                f"amemo:{name_digest(name)}:{stable_digest(k)}",
                 backend=lock,
                 ttl=lock_ttl,
                 wait=wait,

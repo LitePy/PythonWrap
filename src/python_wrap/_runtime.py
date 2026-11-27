@@ -37,9 +37,18 @@ def seconds(value: float | str, *, positive: bool = True) -> float:
     return result
 
 
-def digest(value: Any) -> str:
-    """Pickle digest for names and other values that are stable by construction."""
+def name_digest(value: Any) -> str:
+    """Pickle digest for names only: str or None values fixed in the source code.
+
+    Pickle is not stable for caller values (sets, frozensets, dicts, shared references),
+    so caller-supplied keys must go through `stable_digest`. Output is kept byte-identical
+    to the earlier `digest`, so existing store keys do not move.
+    """
     return hashlib.sha256(pickle.dumps(value, protocol=4)).hexdigest()
+
+
+# Deprecated alias for `name_digest`; kept so existing imports keep working.
+digest = name_digest
 
 
 def _enc(value: Any, out: list[bytes]) -> None:

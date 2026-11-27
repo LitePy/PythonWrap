@@ -28,7 +28,7 @@ from typing import (
 )
 
 from python_wrap import _core, _fork
-from python_wrap._runtime import digest, stable_digest
+from python_wrap._runtime import name_digest, stable_digest
 
 __all__ = [
     "CacheInfo",
@@ -586,7 +586,7 @@ def _tag_versions(names: list[str], client: Any) -> dict[str, str] | None:
     if client is None:
         return {n: f"{_tag_epoch[0]}:{_local_tags.get(n, '')}" for n in names}
     try:
-        return {n: _decode(client.get(_TAG_PREFIX + digest(n))) for n in names}
+        return {n: _decode(client.get(_TAG_PREFIX + name_digest(n))) for n in names}
     except Exception:  # an unknown version must read as a miss, never as a hit
         return None
 
@@ -609,7 +609,7 @@ def invalidate_tags(*names: str, client: Any = None) -> None:
         token = uuid.uuid4().hex
         _remember_local(name, token)
         for target in _tag_client_targets(_tag_clients, _tag_store_owners, client):
-            target.set(_TAG_PREFIX + digest(name), token)
+            target.set(_TAG_PREFIX + name_digest(name), token)
 
 
 async def ainvalidate_tags(*names: str, client: Any = None) -> None:
@@ -618,7 +618,7 @@ async def ainvalidate_tags(*names: str, client: Any = None) -> None:
         token = uuid.uuid4().hex
         _remember_local(name, token)
         for target in _tag_client_targets(_async_tag_clients, _async_tag_store_owners, client):
-            await target.set(_TAG_PREFIX + digest(name), token)
+            await target.set(_TAG_PREFIX + name_digest(name), token)
 
 
 @overload
@@ -1005,7 +1005,7 @@ def memoize(
             from python_wrap.coordination import Lease
 
             return Lease(
-                f"memo:{digest(name)}:{stable_digest(k)}",
+                f"memo:{name_digest(name)}:{stable_digest(k)}",
                 backend=lock_backend,
                 ttl=lock_ttl,
                 wait=wait,

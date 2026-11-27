@@ -58,7 +58,7 @@ from types import MappingProxyType, TracebackType
 from typing import TYPE_CHECKING, Any, Literal, ParamSpec, Protocol, TypeVar, cast, overload
 
 from python_wrap import _core, _fork
-from python_wrap._runtime import digest
+from python_wrap._runtime import stable_digest
 from python_wrap.circuit import CircuitBreaker
 from python_wrap.errors import CircuitOpenError, PythonWrapError, RateLimitExceeded, TimeoutExpired
 from python_wrap.retry import RetryBudget, retry, retry_after_header
@@ -959,7 +959,7 @@ class Budget:
             if key is _MISSING:
                 assert self.key is not None
                 key = self.key(*args, **kwargs)
-            return self._qualify(f"key:{digest(key)}")
+            return self._qualify(f"key:{stable_digest(key)}")
         run = _RUNS.get().get(self._id)
         if run is None:
             raise RuntimeError(
@@ -1810,7 +1810,9 @@ def llm_cache(
             if request.get("stream") is True:
                 return None
             request = {k: v for k, v in request.items() if k not in skip}
-            exact = prefix + (digest(key(*args, **kwargs)) if key is not None else _hash(request))
+            exact = prefix + (
+                stable_digest(key(*args, **kwargs)) if key is not None else _hash(request)
+            )
             group = _hash({k: v for k, v in request.items() if k not in _PROMPT_FIELDS})
             return exact, group, _prompt_text(request)
 

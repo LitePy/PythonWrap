@@ -13,7 +13,7 @@ from contextlib import AsyncExitStack, ExitStack
 from typing import Any, TypeVar, cast
 
 from python_wrap import _core, _fork
-from python_wrap._runtime import call_key, digest, seconds
+from python_wrap._runtime import call_key, name_digest, seconds
 from python_wrap.coordination import AlreadyRunning, Lease, LocalLease, _drain
 
 __all__ = ["MemoryResultStore", "SqlResultStore", "idempotent"]
@@ -164,7 +164,7 @@ class SqlResultStore:
         # The table name was validated as an identifier; values are bound parameters.
         row = conn.execute(
             self._sql(f"SELECT status, result, expires_at FROM {self.table} WHERE idem_key=:k"),  # nosec B608
-            {"k": digest(key)},
+            {"k": name_digest(key)},
         ).first()
         if row is None or row[0] != "done" or int(row[2]) <= self._now():
             return None
@@ -172,7 +172,7 @@ class SqlResultStore:
 
     def _claim(self, conn: Any, key: str, owner: str, ttl: float) -> bool:
         """Insert a ``running`` row, or take over an expired one. False if it is live."""
-        params = {"k": digest(key), "o": owner, "e": self._now() + int(ttl * 1000)}
+        params = {"k": name_digest(key), "o": owner, "e": self._now() + int(ttl * 1000)}
         try:
             with conn.begin_nested():
                 conn.execute(
@@ -201,7 +201,7 @@ class SqlResultStore:
                 " WHERE idem_key=:k AND owner=:o"
             ),
             {
-                "k": digest(key),
+                "k": name_digest(key),
                 "o": owner,
                 "r": self.dumps(value),
                 "e": self._now() + int(ttl * 1000),
@@ -215,7 +215,7 @@ class SqlResultStore:
 
     def set(self, key: str, entry: tuple[Any], ttl: float) -> None:
         params = {
-            "k": digest(key),
+            "k": name_digest(key),
             "o": "",
             "r": self.dumps(entry[0]),
             "e": self._now() + int(ttl * 1000),
@@ -244,7 +244,7 @@ class SqlResultStore:
         with self.engine.begin() as conn:
             gone = conn.execute(
                 self._sql(f"DELETE FROM {self.table} WHERE idem_key=:k"),  # nosec B608
-                {"k": digest(key)},
+                {"k": name_digest(key)},
             )
             return bool(gone.rowcount)
 
@@ -317,7 +317,7 @@ def idempotent(
             lock = AsyncRedisLock if isinstance(results, AsyncRedisStore) else RedisLock
             backend = lock(
                 results.client,
-                prefix="python-wrap:idempotency-locks:" + digest(results.prefix) + ":",
+                prefix="python-wrap:idempotency-locks:" + name_digest(results.prefix) + ":",
             )
 
     async def read(k: str) -> Any:

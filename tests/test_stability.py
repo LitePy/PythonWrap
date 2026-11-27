@@ -161,3 +161,16 @@ def test_every_lua_script_has_a_live_test():
         assert known in scripts, known
     missing = [name for name in scripts if not re.search(rf"\b{name}\b", live)]
     assert not missing, f"Lua scripts without a live test: {missing}"
+
+
+def test_keyed_window_store_key_is_frozen():
+    from python_wrap.quotas import RedisWindow
+
+    class _Client:
+        def eval(self, *args):
+            self.key = args[2]
+            return 0
+
+    client = _Client()
+    RedisWindow(client, "pw:win", calls=5, period=1).acquire(frozenset({"a", "b"}))
+    assert client.key == ("pw:win:75bb2033dc5d38d46d856f13e0fe05fcc2dc000fc4609519abe47786f5ffa438")
