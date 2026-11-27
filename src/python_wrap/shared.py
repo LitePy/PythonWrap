@@ -263,9 +263,13 @@ class RedisBreakerState:
         self._cache.clear()
 
     def _local(
-        self, breaker: Any, operation: str, trial: bool, slow: bool = False
+        self, breaker: Any, operation: str, trial: bool, slow: bool = False, peek: bool = False
     ) -> tuple[Any, int, int]:
-        """``(answer or None, successes to flush, their generation)`` from the cache."""
+        """``(answer or None, successes to flush, their generation)`` from the cache.
+
+        ``peek`` answers only: when the store or a flush is due it changes nothing and
+        returns ``(None, 0, 0)``, so the caller's normal path does the flush itself.
+        """
         if self.state_ttl == 0 or trial or slow:  # a slow call can open a rated breaker
             return None, 0, 0
         now = _core.monotonic()
@@ -274,14 +278,26 @@ class RedisBreakerState:
             if entry is None:
                 return None, 0, 0
             data, read_at, pending, flushed = entry
+            if data["state"] == "open":
+                # Open entries keep the local rejection deadline in the fourth slot.
+                if operation == "admit" and now < flushed:
+                    wait = math.ceil((flushed - now) * 1000)
+                    return dict(data, admitted=0, trial=0, wait=wait, old="open"), 0, 0
+                if not peek:
+                    del self._cache[breaker.name]
+                return None, 0, 0
             generation = data["generation"]
             if operation in {"failure", "reset", "force_open"} or now - read_at >= self.state_ttl:
                 # The store answers; a failure (or a refresh) carries batched successes first.
-                entry[2], entry[3] = 0, now
-                return None, 0 if operation in {"reset", "force_open"} else pending, generation
+                if not peek:
+                    entry[2], entry[3] = 0, now
+                    return None, 0 if operation in {"reset", "force_open"} else pending, generation
+                return None, 0, 0
             if operation == "success":
                 pending += 1
                 if pending >= self.flush_every or now - flushed >= self.flush_interval:
+                    if peek:
+                        return None, 0, 0
                     entry[2], entry[3] = 0, now
                     return dict(data, old=data["state"]), pending, generation
                 entry[2] = pending
@@ -289,14 +305,40 @@ class RedisBreakerState:
             answer["total_successes"] = data["total_successes"] + entry[2]
             return answer, 0, 0
 
+    def try_local(
+        self,
+        breaker: Any,
+        operation: str,
+        generation: int = 0,
+        trial: bool = False,
+        slow: bool = False,
+    ) -> dict[str, Any] | None:
+        """The cached answer for ``operation``, or None when the store must answer.
+
+        Never touches the store and never flushes: when a flush is due it returns None and
+        leaves the pending successes in place, so ``operate`` performs the flush.
+        ``AsyncRedisBreakerState`` inherits this method, since it needs no await.
+        """
+        data, _, _ = self._local(breaker, operation, trial, slow, peek=True)
+        return data  # type: ignore[no-any-return]
+
     def _remember(self, breaker: Any, data: dict[str, Any]) -> dict[str, Any]:
         if self.state_ttl:
+            now = _core.monotonic()
             with self._lock:
+                old = self._cache.get(breaker.name)
                 if data["state"] == "closed":
-                    old = self._cache.get(breaker.name)
-                    pending, flushed = (old[2], old[3]) if old else (0, _core.monotonic())
-                    self._cache[breaker.name] = [data, _core.monotonic(), pending, flushed]
-                else:
+                    if old is not None and old[0]["state"] == "closed":
+                        pending, flushed = old[2], old[3]
+                    else:
+                        pending, flushed = 0, now
+                    self._cache[breaker.name] = [data, now, pending, flushed]
+                elif data["state"] == "open" and data["wait"] > 0:
+                    # Rejections stay local until recovery, but never for longer than
+                    # state_ttl * 5: a reset by another process is seen within that bound.
+                    horizon = min(data["wait"] / 1000, self.state_ttl * 5)
+                    self._cache[breaker.name] = [data, now, 0, now + horizon]
+                else:  # half-open trials and trips without a recovery time go to the store
                     self._cache.pop(breaker.name, None)
         return data
 

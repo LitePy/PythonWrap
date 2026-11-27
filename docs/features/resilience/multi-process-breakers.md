@@ -67,6 +67,28 @@ Notes:
 Use `RedisBreakerState(client)` when instances run on different machines (see
 [shared limits](../concurrency/shared-limits.md)). It has the same contract and uses the Redis server's clock.
 
+### What is cached, and for how long
+
+With `state_ttl` above zero (the default is 1 second), a process answers some calls from memory instead of the store:
+
+- **Closed**: calls are admitted locally and successes are batched to the store (see the class docstring).
+- **Open**: rejections are answered locally until the recovery time the store reported. The cached open
+  state is kept for at most `min(wait, state_ttl * 5)` seconds after the store's answer, where `wait` is the remaining
+  recovery time. With the default `state_ttl`, that is at most 5 seconds.
+- **Half-open**: never cached. Every admission to the trial phase goes to the store, which grants or refuses the trial.
+- **Reset and force-open**: always sent to the store, which overwrites the cached state.
+
+The staleness bound is the trade. If another process resets the breaker, this process keeps rejecting for up to
+`min(wait, state_ttl * 5)` seconds after it last heard the open state, even though the breaker is closed in the store.
+Lower `state_ttl` to shorten that window; `state_ttl=0` sends every call to the store and disables both caches.
+
+Local rejections do not reach the store, so `total_rejected` in the store (and `stats.rejected` read from a
+shared breaker) undercounts the rejections that were answered from the cache. Count rejections in your own
+telemetry with the `circuit.rejected` event if you need exact numbers.
+
+Calls answered from the cache also skip the thread or task that an async wrapper would otherwise start, so a
+rejected call on an open shared breaker costs no store round trip and no thread hop.
+
 ## Celery prefork
 
 Each prefork child is a separate process, so by default each has its own breaker and one task failing does not warn

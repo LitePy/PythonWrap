@@ -63,15 +63,20 @@ Measured on an Apple M2 Pro (10 cores, 16 GB), macOS, CPython 3.14.7, full run
 
 Shared backends, measured with an in-memory stand-in for the Redis client, so the
 numbers show what the library adds around a store round trip, not the network
-(`python benchmarks/run.py --filter shared`, CPython 3.11 on the same machine):
+(`python benchmarks/run.py --filter shared`, CPython 3.14.7 on the same machine):
 
 | Decorator | sync ns/call | async ns/call |
 | --- | ---: | ---: |
-| circuit_breaker (shared) | 2,878 | 85,428 |
-| circuit_breaker (shared, async via thread) | - | 145,410 |
-| Bulkhead(8) (shared) | 36,109 | 117,264 |
-| Bulkhead(8) (shared, async via thread) | - | 191,379 |
-| rate_limit (shared) | 2,960 | 3,315 |
+| circuit_breaker (shared) | 3,042 | 3,031 |
+| circuit_breaker (shared, async via thread) | - | 3,086 |
+| Bulkhead(8) (shared) | 49,788 | 131,548 |
+| Bulkhead(8) (shared, async via thread) | - | 218,877 |
+| rate_limit (shared) | 3,604 | 4,295 |
+
+The breaker rows changed with the open-state cache and the inline cached path: the same run
+of the previous release (its code at HEAD, same interpreter) measured the async breaker at
+93,471 ns and through a thread at 158,961 ns, with the sync row at 3,528 ns. The other rows
+were measured in the same run and are shown as they came out of it.
 
 Against a real Redis (local server, CPython 3.11, Apple M2 Pro), from
 `python benchmarks/run.py --filter redis --redis-url redis://localhost:6379/0` (needs the

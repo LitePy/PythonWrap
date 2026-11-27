@@ -464,3 +464,37 @@ def test_redis_half_open_rejection_has_positive_wait(redis_client):
         breaker._acquire()  # the only trial slot is in use
     assert rejected.value.retry_after > 0
     breaker._release(generation, trial)
+
+
+def test_open_breaker_rejects_locally_with_few_store_commands(redis_client):
+    class Recording:
+        """Forwards to the live client and counts every command sent to the store."""
+
+        def __init__(self, inner):
+            self.inner, self.commands = inner, 0
+
+        def eval(self, script, count, *args):
+            self.commands += 1
+            return self.inner.eval(script, count, *args)
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+    rec = Recording(redis_client)
+    state = RedisBreakerState(rec, "cached-open:", state_ttl=1)
+    breaker = CircuitBreaker(
+        name="cached-open-name", failure_threshold=1, recovery_timeout=30, backend=state
+    )
+
+    def boom():
+        raise ConnectionError("down")
+
+    with pytest.raises(ConnectionError):
+        breaker.call(boom)
+    with pytest.raises(CircuitOpenError):
+        breaker.call(lambda: "never")  # the store answers once and the open state is cached
+    before = rec.commands
+    for _ in range(1000):
+        with pytest.raises(CircuitOpenError):
+            breaker.call(lambda: "never")
+    assert rec.commands - before < 10
