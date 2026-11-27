@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import heapq
 import logging
 import math
 import os
+import random
 import threading
 import uuid
 from collections.abc import Callable
@@ -358,6 +360,122 @@ async def _drain(task: asyncio.Task[Any]) -> tuple[Any, BaseException | None, bo
         return None, error, cancelled
 
 
+class _Renewer:
+    """One daemon thread per process renews every active auto-renewing lease.
+
+    A heap of ``(due, seq, lease)`` orders renewals oldest first. ``discard`` marks a lease
+    done and leaves its entry in the heap (lazy removal); the heap is rebuilt once most of
+    its entries are dead. A renewal that starts after the lease's deadline (its TTL since
+    the last successful acquire or renew) marks the lease lost instead of renewing it.
+    A fork resets the renewer: the child has no thread and no inherited leases.
+    """
+
+    def __init__(self) -> None:
+        self._lock = _fork.ForkSafeLock()
+        self._heap: list[tuple[float, int, Lease]] = []
+        self._seq = 0
+        self._dead = 0
+        self._thread: threading.Thread | None = None
+        self._wake = threading.Event()
+
+    def _reset_after_fork(self) -> None:
+        self._lock = _fork.ForkSafeLock()
+        self._heap = []
+        self._seq = self._dead = 0
+        self._thread = None
+        self._wake = threading.Event()
+
+    def _push(self, lease: Lease, due: float) -> None:
+        self._seq += 1
+        heapq.heappush(self._heap, (due, self._seq, lease))
+        lease._queued = True
+
+    def add(self, lease: Lease) -> None:
+        """Schedule renewals for an acquired lease; the first is due at ``ttl / 3``."""
+        with self._lock:
+            lease._renew_done = False
+            self._push(lease, _core.monotonic() + lease.ttl / 3)
+            if self._thread is None:
+                thread = threading.Thread(
+                    target=self._run, daemon=True, name="python-wrap-lease-renewer"
+                )
+                try:
+                    thread.start()
+                except BaseException:
+                    # The caller releases the lease; its heap entry must not renew it.
+                    lease._renew_done = True
+                    self._dead += 1
+                    raise
+                self._thread = thread
+            self._wake.set()
+
+    def discard(self, lease: Lease) -> None:
+        """Stop renewing ``lease``; its heap entry is dropped when it reaches the top."""
+        with self._lock:
+            if lease._renew_done:
+                return
+            lease._renew_done = True
+            if lease._queued:
+                self._dead += 1
+                if self._dead > 32 and self._dead * 2 > len(self._heap):
+                    live = [entry for entry in self._heap if not entry[2]._renew_done]
+                    for _, _, stale in self._heap:
+                        if stale._renew_done:
+                            stale._queued = False
+                    heapq.heapify(live)
+                    self._heap, self._dead = live, 0
+
+    def _next(self) -> tuple[Lease | None, float]:
+        """Pop the next due live lease, or return the seconds to wait for one."""
+        with self._lock:
+            while self._heap:
+                due, _, lease = self._heap[0]
+                if lease._renew_done:
+                    heapq.heappop(self._heap)
+                    lease._queued = False
+                    self._dead -= 1
+                    continue
+                now = _core.monotonic()
+                if due > now:
+                    return None, due - now
+                heapq.heappop(self._heap)
+                lease._queued = False
+                return lease, 0.0
+            return None, 3600.0
+
+    def _run(self) -> None:
+        while True:
+            lease, wait = self._next()
+            if lease is None:
+                self._wake.wait(wait)
+                self._wake.clear()
+                continue
+            # Renewal runs outside the heap lock: a slow store call must not block add/discard.
+            try:
+                lease._renew()
+            except BaseException:
+                logging.getLogger("python_wrap").exception("lease renewal failed")
+                lease.lost = True
+            if lease.lost or lease._renew_done:
+                continue
+            with self._lock:
+                if not lease._renew_done:
+                    self._push(lease, _core.monotonic() + lease.ttl / 3)
+
+
+_RENEWER = _Renewer()
+_RENEWER_RESET = _fork.register_reset(_RENEWER._reset_after_fork)
+
+
+def _poll_delay(attempt: int, ttl: float, left: float | None) -> float:
+    """Wait between acquisition attempts: 50 ms doubling to 0.5 s, plus up to 20 % jitter.
+
+    Capped at ``ttl / 3`` and at the time left before the caller's timeout.
+    """
+    delay: float = min(0.05 * 2 ** min(attempt, 10), 0.5, ttl / 3) * (1 + 0.2 * random.random())
+    return delay if left is None else min(delay, left)
+
+
 class Lease:
     """Single-use sync/async lease context with renewal and bounded acquisition wait.
 
@@ -399,8 +517,10 @@ class Lease:
         self.lost = False
         self._async = _core.is_async(self.backend.acquire)
         self._inline = type(self.backend) is LocalLease  # built-in, in memory: nothing blocks
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
+        # Renewal bookkeeping for the shared _Renewer; the async beat task ignores it.
+        self._deadline = math.inf
+        self._queued = self._renew_done = False
+        self._renew_lock = _fork.ForkSafeLock()
         self._task: asyncio.Task[None] | None = None
         self._lifecycle = _fork.ForkSafeLock()
         self._entering = self._active = self._finished = False
@@ -418,7 +538,11 @@ class Lease:
 
     def _try(self) -> bool:
         try:
-            return bool(self.backend.acquire(self.key, self.token, self.ttl, self.limit))
+            started = _core.monotonic()
+            acquired = bool(self.backend.acquire(self.key, self.token, self.ttl, self.limit))
+            if acquired:
+                self._deadline = started + self.ttl
+            return acquired
         except BaseException:
             # An acquire may succeed server-side before its response is lost.
             try:
@@ -444,10 +568,23 @@ class Lease:
         )
 
     def _renew(self) -> None:
-        try:
-            self.lost = self.lost or not self.backend.renew(self.key, self.token, self.ttl)
-        except Exception:
-            self.lost = True
+        # One renewal at a time per lease; __exit__ takes the same lock after marking the
+        # lease done, so no renewal can run after the lease has been released.
+        with self._renew_lock:
+            if self._renew_done:
+                return
+            started = _core.monotonic()
+            if started > self._deadline:
+                self.lost = True  # the store has expired it: renewing now cannot restore it
+                return
+            try:
+                renewed = bool(self.backend.renew(self.key, self.token, self.ttl))
+            except Exception:
+                renewed = False
+            if not renewed:
+                self.lost = True
+            elif not self.lost:
+                self._deadline = started + self.ttl
 
     async def _try_async(self) -> bool:
         try:
@@ -507,6 +644,7 @@ class Lease:
         self._prepare()
         try:
             start = time.monotonic()
+            attempt = 0
             try:
                 while not self._try():
                     left = (
@@ -514,7 +652,8 @@ class Lease:
                     )
                     if not self.wait or (left is not None and left <= 0):
                         raise AlreadyRunning(self.key)
-                    time.sleep(min(0.05, self.ttl / 3, left if left is not None else self.ttl))
+                    time.sleep(_poll_delay(attempt, self.ttl, left))
+                    attempt += 1
             except AlreadyRunning:
                 raise
             except Exception as exc:
@@ -524,16 +663,8 @@ class Lease:
                 return self
             self._active = True
             if self.auto_renew:
-
-                def beat() -> None:
-                    while not self._stop.wait(self.ttl / 3):
-                        self._renew()
-                        if self.lost:
-                            return
-
-                self._thread = threading.Thread(target=beat, daemon=True, name="python-wrap-lease")
                 try:
-                    self._thread.start()
+                    _RENEWER.add(self)
                 except BaseException:
                     try:
                         self.backend.release(self.key, self.token)
@@ -545,6 +676,12 @@ class Lease:
         finally:
             self._entering = False
 
+    def _stop_renewal(self) -> None:
+        """Stop scheduling renewals and wait out one that is already running."""
+        _RENEWER.discard(self)
+        with self._renew_lock:
+            pass
+
     def __exit__(self, typ: Any, exc: Any, tb: Any) -> None:
         if os.getpid() != self._pid:
             if exc is None:
@@ -555,9 +692,7 @@ class Lease:
         if self.degraded:
             self._active, self._finished = False, True
             return
-        self._stop.set()
-        if self._thread is not None:
-            self._thread.join()
+        self._stop_renewal()
         try:
             released = self.backend.release(self.key, self.token)
         except Exception:
@@ -589,14 +724,14 @@ class Lease:
         try:
             loop = asyncio.get_running_loop()
             start = loop.time()
+            attempt = 0
             try:
                 while not await self._atry():
                     left = None if self.timeout is None else self.timeout - (loop.time() - start)
                     if not self.wait or (left is not None and left <= 0):
                         raise AlreadyRunning(self.key)
-                    await asyncio.sleep(
-                        min(0.05, self.ttl / 3, left if left is not None else self.ttl)
-                    )
+                    await asyncio.sleep(_poll_delay(attempt, self.ttl, left))
+                    attempt += 1
             except AlreadyRunning:
                 raise
             except Exception as exc:

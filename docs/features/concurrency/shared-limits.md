@@ -127,6 +127,13 @@ and does not fail the call: the call's result or exception is kept, and the slot
 at its `ttl`. Lease expiry has the same [limits](leases-and-idempotency.md#redis-and-sql-backends)
 as a distributed lock; long external work must tolerate a lost lease.
 
+Shared capacity costs two store round trips per call (acquire and release) and no thread
+per call. Each process runs one renewal thread for all of its leases, started on the first
+shared acquire; a slow store call in that thread delays other renewals in the same process,
+so keep the client's socket timeout short. A process that restarts or forks starts with no
+renewal thread and renews only leases it acquired itself. Waiting callers back off their
+polls from 50 ms up to 0.5 s (capped at `ttl / 3` and the time left), with up to 20 % jitter.
+
 ## Async services
 
 `AsyncRedisBreakerState` and `AsyncRedisSemaphore` are the `redis.asyncio` counterparts of

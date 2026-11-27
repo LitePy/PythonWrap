@@ -336,3 +336,39 @@ def test_no_plain_threading_locks_in_package():
         if count > allowed:
             unexpected.append(f"{key[0]}: {key[1]} ({count} plain, {allowed} allowed)")
     assert not unexpected, "use _fork.ForkSafeLock/ForkSafeRLock: " + "; ".join(unexpected)
+
+
+class _AlwaysHeldStore:
+    def acquire(self, key, token, ttl, limit=1):
+        return True
+
+    def renew(self, key, token, ttl):
+        return True
+
+    def release(self, key, token):
+        return True
+
+
+@posix_only
+def test_renewer_restarts_after_fork():
+    from python_wrap import Lease, coordination
+
+    parent_lease = Lease("parent-held", backend=_AlwaysHeldStore(), ttl=60)
+    with parent_lease:
+        assert coordination._RENEWER._heap  # the parent's lease is queued for renewal
+        pid = os.fork()
+        if pid == 0:
+            ok = False
+            try:
+                renewer = coordination._RENEWER
+                # The child starts with no inherited heap entries and no renewal thread.
+                ok = not renewer._heap and renewer._thread is None
+                child_lease = Lease("child", backend=_AlwaysHeldStore(), ttl=0.3)
+                with child_lease:
+                    time.sleep(0.5)  # longer than the TTL: the child's own renewer runs
+                    ok = ok and not child_lease.lost and renewer._thread is not None
+                # Only the child's own (now finished) lease may remain queued.
+                ok = ok and all(entry[2] is child_lease for entry in renewer._heap)
+            finally:
+                _child_exit(ok)
+        assert _wait_exit(pid) == 0

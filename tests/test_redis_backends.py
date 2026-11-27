@@ -588,3 +588,39 @@ def test_scripts_reload_on_noscript(redis_client):
     assert tokens.reserve(1, 10, 1) == 0
     client.execute("SCRIPT", "FLUSH")
     assert tokens.reserve(1, 10, 1) == 0 and client.loaded(_LUA_STEP_SCRIPT)
+
+
+def _limit_worker(path, active, peak, rounds):
+    from python_wrap import Lease, RedisSemaphore
+
+    backend = RedisSemaphore(Client(path), "two-proc:")
+
+    def one(_):
+        with Lease("pool", backend=backend, limit=2, ttl=5, wait=True, timeout=30):
+            with active.get_lock():
+                active.value += 1
+                peak.value = max(peak.value, active.value)
+            time.sleep(0.02)
+            with active.get_lock():
+                active.value -= 1
+
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(one, range(rounds)))
+
+
+def test_bulkhead_limit_holds_across_two_processes(redis_client):
+    import multiprocessing
+
+    ctx = multiprocessing.get_context("fork")
+    active, peak = ctx.Value("i", 0), ctx.Value("i", 0)
+    workers = [
+        ctx.Process(target=_limit_worker, args=(redis_client.path, active, peak, 8))
+        for _ in range(2)
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(90)
+    assert [worker.exitcode for worker in workers] == [0, 0]
+    assert active.value == 0
+    assert peak.value <= 2  # the shared capacity holds across both processes
