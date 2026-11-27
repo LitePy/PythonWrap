@@ -25,7 +25,7 @@ from python_wrap.coordination import _LEASE, RedisLock
 from python_wrap.errors import CircuitOpenError
 from python_wrap.llm import _REDIS_ADD, RedisBudgetBackend
 from python_wrap.llm_shared import _LUA_STEP, RedisTokenWindow
-from python_wrap.quotas import _WINDOW, Quota, QuotaExhausted, RedisWindow
+from python_wrap.quotas import _QUOTA, _WINDOW, Quota, QuotaExhausted, RedisWindow
 from python_wrap.retry import RetryBudget
 from python_wrap.shared import _BREAKER, _BUDGET, RedisBreakerState, RedisRetryBudget
 
@@ -180,6 +180,7 @@ def test_quota_script_runs_live(redis_client):
     quota.reset()
     assert quota.remaining == 3
     assert len(rec.scripts) >= 4
+    assert _QUOTA in rec.scripts  # the module constant is the script Quota.take sends
 
 
 def test_window_script_runs_live(redis_client):

@@ -230,7 +230,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y redis-server
       - run: uv sync --group dev --frozen
       - name: Validate atomic backend scripts against Redis
-        run: uv run --no-sync pytest tests/test_redis_backends.py tests/test_fork_safety.py
+        run: >-
+          uv run --no-sync --with 'requests>=2.32' pytest tests/test_redis_backends.py
+          tests/test_fork_safety.py tests/test_redis_scripts_live.py tests/test_backend_recovered.py
+          tests/test_http_requests.py
 
   framework-integration:
     # Oldest supported and newest releases of each framework, so an adapter that only

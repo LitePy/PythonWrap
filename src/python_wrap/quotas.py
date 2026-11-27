@@ -21,6 +21,16 @@ __all__ = ["AsyncRedisWindow", "Quota", "QuotaExhausted", "RedisWindow", "shared
 F = TypeVar("F", bound=Callable[..., Any])
 
 
+_QUOTA = """
+local used=tonumber(redis.call('GET',KEYS[1]) or '0')
+if used+tonumber(ARGV[1])>tonumber(ARGV[2]) then return -1 end
+used=redis.call('INCRBY',KEYS[1],ARGV[1])
+if tonumber(ARGV[3])>0 and redis.call('PTTL',KEYS[1])<0 then
+ redis.call('PEXPIRE',KEYS[1],ARGV[3]) end
+return tonumber(ARGV[2])-used
+"""
+
+
 class QuotaExhausted(RuntimeError):
     """A named run quota has no remaining allowance."""
 
@@ -75,21 +85,13 @@ class Quota:
             raise ValueError("Redis quota amount exceeds exact Lua integer range")
         if self.client is None:
             return self._take_local(amount)
-        script = """
-local used=tonumber(redis.call('GET',KEYS[1]) or '0')
-if used+tonumber(ARGV[1])>tonumber(ARGV[2]) then return -1 end
-used=redis.call('INCRBY',KEYS[1],ARGV[1])
-if tonumber(ARGV[3])>0 and redis.call('PTTL',KEYS[1])<0 then
- redis.call('PEXPIRE',KEYS[1],ARGV[3]) end
-return tonumber(ARGV[2])-used
-"""
         assert self._monitor is not None
         monitor = self._monitor
         result = monitor.call(
             "take",
             lambda: int(
                 self.client.eval(
-                    script,
+                    _QUOTA,
                     1,
                     self.key,
                     amount,
