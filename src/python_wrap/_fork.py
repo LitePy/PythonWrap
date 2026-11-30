@@ -92,11 +92,11 @@ class ForkSafeRLock:
 
     def locked(self) -> bool:
         probe = getattr(self._lock, "locked", None)  # RLock.locked exists on 3.14+
-        return probe() if probe is not None else self._lock._is_owned()  # type: ignore[attr-defined]
+        return bool(probe()) if probe is not None else self._is_owned()
 
     # threading.Condition uses these private hooks on an RLock to wait and notify.
     def _is_owned(self) -> bool:
-        return self._lock._is_owned()  # type: ignore[attr-defined]
+        return bool(self._lock._is_owned())  # type: ignore[attr-defined]
 
     def _release_save(self) -> Any:
         return self._lock._release_save()  # type: ignore[attr-defined]

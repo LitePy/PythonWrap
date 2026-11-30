@@ -1399,14 +1399,11 @@ def _is_async_client(client: Any) -> bool:
     if type(client).__name__.startswith("Async"):
         return True
     chat = getattr(getattr(client, "chat", None), "completions", None)
-    return any(
-        _core.is_async(getattr(endpoint, "create", None))
-        for endpoint in (
-            chat,
-            getattr(client, "messages", None),
-            getattr(client, "responses", None),
-        )
-    )
+    for endpoint in (chat, getattr(client, "messages", None), getattr(client, "responses", None)):
+        create = getattr(endpoint, "create", None)
+        if create is not None and _core.is_async(create):
+            return True
+    return False
 
 
 class _Endpoint:
