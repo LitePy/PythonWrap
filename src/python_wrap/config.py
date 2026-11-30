@@ -21,7 +21,16 @@ __all__ = ["configure", "configured", "get_config", "reset_config"]
 UNSET: Any = object()
 """Sentinel meaning "argument not passed"; resolved against the configured defaults."""
 
-_KEYS = ("logger", "retry", "redact", "redact_extra", "backend_errors", "shared", "cache_codec")
+_KEYS = (
+    "logger",
+    "retry",
+    "redact",
+    "redact_extra",
+    "backend_errors",
+    "shared",
+    "cache_codec",
+    "live",
+)
 _RETRY_KEYS = (
     "max_attempts",
     "delay",
@@ -35,6 +44,7 @@ _RETRY_KEYS = (
 
 _lock = _fork.ForkSafeRLock()
 _state: dict[str, Any] = {}
+_live_retry: dict[str, Any] | None = None
 
 
 def _hint(name: str, valid: tuple[str, ...], what: str) -> TypeError:
@@ -75,6 +85,10 @@ def _validate(key: str, value: Any) -> Any:
         if value is not None and not isinstance(value, (str, logging.Logger)):
             raise TypeError(f"logger must be a logging.Logger, a name or None, got {value!r}")
         return value
+    if key == "live":
+        if not isinstance(value, bool):
+            raise TypeError("live must be bool")
+        return value
     if key == "retry":
         if not isinstance(value, Mapping):
             raise TypeError(f"retry must be a mapping of retry defaults, got {value!r}")
@@ -113,7 +127,8 @@ def configure(**defaults: Any) -> None:
 
     Call it once at start-up, before decorating: values are read when a decorator is
     applied, so decorators applied earlier keep their settings. Keys not mentioned keep
-    their current value; each key you pass replaces that key entirely (`retry={...}`
+    their current value. Set `live=True` to refresh omitted retry arguments at call time.
+    Each key you pass replaces that key entirely (`retry={...}`
     replaces the previous retry defaults). Explicit decorator arguments always win.
 
     Args:
@@ -152,12 +167,15 @@ def configure(**defaults: Any) -> None:
         reset_config()
         ```
     """
+    global _live_retry
     for key in defaults:
         if key not in _KEYS:
             raise _hint(key, _KEYS, "configuration key")
     clean = {k: _validate(k, v) for k, v in defaults.items()}
     with _lock:
         _state.update(clean)
+        if {"live", "retry"} & clean.keys():
+            _live_retry = dict(_state.get("retry", {})) if _state.get("live") else None
         if "logger" in clean:
             _core._default_logger = clean["logger"]
         _backend._set_default(_state.get("backend_errors"))
@@ -186,6 +204,7 @@ def get_config() -> dict[str, Any]:
             "backend_errors": _state.get("backend_errors"),
             "shared": _state.get("shared"),
             "cache_codec": _state.get("cache_codec"),
+            "live": _state.get("live", False),
         }
 
 
@@ -201,8 +220,10 @@ def reset_config() -> None:
         assert get_config()["retry"] == {}
         ```
     """
+    global _live_retry
     with _lock:
         _state.clear()
+        _live_retry = None
         _core._default_logger = None
         _backend._set_default(None)
 
@@ -226,8 +247,10 @@ def configured(**defaults: Any) -> Iterator[None]:
         assert get_config()["retry"] == {}
         ```
     """
+    global _live_retry
     with _lock:
         saved = dict(_state)
+        saved_live_retry = _live_retry
         configure(**defaults)
     try:
         yield
@@ -235,6 +258,7 @@ def configured(**defaults: Any) -> Iterator[None]:
         with _lock:
             _state.clear()
             _state.update(saved)
+            _live_retry = saved_live_retry
             _core._default_logger = saved.get("logger")
             _backend._set_default(saved.get("backend_errors"))
 

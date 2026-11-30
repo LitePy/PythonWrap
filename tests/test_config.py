@@ -44,6 +44,7 @@ def test_defaults_and_get_config_is_a_copy() -> None:
         "backend_errors": None,
         "shared": None,
         "cache_codec": None,
+        "live": False,
     }
     cfg["retry"]["delay"] = 5
     assert get_config()["retry"] == {}
@@ -295,3 +296,30 @@ def test_retrying_block_respects_deadline(fake_clock: FakeClock) -> None:
             with attempt:
                 f()
     assert f.calls == 1
+
+
+def test_live_retry_defaults_refresh_existing_decorators() -> None:
+    calls = []
+    explicit_calls = []
+
+    @retry(delay=0)
+    def fails() -> None:
+        calls.append(1)
+        raise ConnectionError
+
+    @retry(max_attempts=1, delay=0)
+    def explicit() -> None:
+        explicit_calls.append(1)
+        raise ConnectionError
+
+    with configured(live=True, retry={"max_attempts": 2}):
+        with pytest.raises(ConnectionError):
+            fails()
+        with pytest.raises(ConnectionError):
+            explicit()
+        configure(retry={"max_attempts": 1})
+        with pytest.raises(ConnectionError):
+            fails()
+
+    assert len(calls) == 3
+    assert len(explicit_calls) == 1

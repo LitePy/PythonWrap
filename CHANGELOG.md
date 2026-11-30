@@ -12,6 +12,8 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 ### Added
 
+- `configure(live=True)` refreshes omitted retry arguments on already-decorated functions.
+
 - OpenAI and Anthropic adapters support per-key token windows backed by shared Redis or SQLite.
 
 - Tagged cache invalidation returns the number of shared writes and supports

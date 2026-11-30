@@ -1224,17 +1224,17 @@ def retry(
         >>> @retry(max_attempts=5, delay=0.5, backoff=2, on=ConnectionError)
         ... def fetch() -> str: ...
     """
-    ds = _resolve_defaults(
-        schedule=delays is not None,
-        max_attempts=max_attempts,
-        delay=delay,
-        backoff=backoff,
-        max_delay=max_delay,
-        jitter=jitter,
-        max_time=max_time,
-        log_level=log_level,
-        budget=budget,
-    )
+    given = {
+        "max_attempts": max_attempts,
+        "delay": delay,
+        "backoff": backoff,
+        "max_delay": max_delay,
+        "jitter": jitter,
+        "max_time": max_time,
+        "log_level": log_level,
+        "budget": budget,
+    }
+    ds = _resolve_defaults(schedule=delays is not None, **given)
     max_attempts, delay, backoff = ds["max_attempts"], ds["delay"], ds["backoff"]
     max_delay, jitter, max_time, log_level = (
         ds["max_delay"],
@@ -1264,29 +1264,45 @@ def retry(
 
     def decorate(f: Callable[P, R]) -> Callable[P, R]:
         stats = RetryStats()
-        engine = _Engine(
-            _core.qualname(f),
-            max_attempts=max_attempts,
-            delay=delay,
-            backoff=backoff,
-            max_delay=max_delay,
-            jitter=jitter,
-            max_time=max_time,
-            on=on,
-            retry_if=retry_if,
-            retry_if_result=retry_if_result,
-            on_retry=on_retry,
-            delay_from=delay_from,
-            delays=delays,
-            budget=budget,
-            logger=logger,
-            log_level=log_level,
-            log_exc_info=log_exc_info,
-            log_values=log_values,
-            stats=stats,
-            hint_jitter=hint_jitter,
-            min_delay=min_delay,
-        )
+
+        def build_engine(resolved: dict[str, Any]) -> _Engine:
+            return _Engine(
+                _core.qualname(f),
+                on=on,
+                retry_if=retry_if,
+                retry_if_result=retry_if_result,
+                on_retry=on_retry,
+                delay_from=delay_from,
+                delays=delays,
+                logger=logger,
+                log_exc_info=log_exc_info,
+                log_values=log_values,
+                stats=stats,
+                hint_jitter=hint_jitter,
+                min_delay=min_delay,
+                **resolved,
+            )
+
+        frozen_engine = build_engine(ds)
+        live_engine: tuple[dict[str, Any], _Engine] | None = None
+
+        def current_engine() -> _Engine:
+            nonlocal live_engine
+            snapshot = config._live_retry
+            if snapshot is None:
+                return frozen_engine
+            cached = live_engine
+            if cached is not None and cached[0] is snapshot:
+                return cached[1]
+            engine = build_engine(
+                {
+                    name: snapshot.get(name, _RETRY_FALLBACK[name]) if value is _UNSET else value
+                    for name, value in given.items()
+                }
+            )
+            live_engine = snapshot, engine
+            return engine
+
         check_result = retry_if_result is not None
 
         if _core.is_async(f):
@@ -1294,6 +1310,7 @@ def retry(
 
             @functools.wraps(af)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+                engine = current_engine()
                 started = engine.start_call()
                 attempt = 1
                 history: list[AttemptRecord] = []
@@ -1322,10 +1339,11 @@ def retry(
             setattr(async_wrapper, _LAYER_ATTR, ("retry", settings))
             return cast("Callable[P, R]", async_wrapper)
 
-        engine.check_sync(*engine.async_hooks)
+        frozen_engine.check_sync(*frozen_engine.async_hooks)
 
         @functools.wraps(f)
         def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+            engine = current_engine()
             started = engine.start_call()
             attempt = 1
             history: list[AttemptRecord] = []

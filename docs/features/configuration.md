@@ -43,7 +43,10 @@ reset_config()
 ```
 
 For settings that must change while the process runs, use a `PolicyRegistry` with `watch()`
-instead. `configure()` sets defaults read at decoration time; a watched policy changes behaviour
+for named policies. By default `configure()` sets retry defaults at decoration time.
+Use `configure(live=True, retry={"max_attempts": 2})` to update omitted retry arguments
+on already-decorated functions. Explicit arguments retain precedence, and each retry
+call retains the settings it started with. A watched policy changes behaviour
 on every replica without a restart, for example to lower a rate limit or stop retries for one
 dependency during an incident. See [named policies](resilience/named-policies.md).
 
