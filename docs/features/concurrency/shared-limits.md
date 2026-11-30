@@ -145,8 +145,8 @@ Its `.state` and `.stats` report the last state the store returned in this proce
 `force_open()` raise `TypeError`. `AsyncRedisSemaphore` works with `SharedBulkhead` and
 `Bulkhead(..., backend=...)`; sync `acquire()` raises `TypeError`. Passing an async client
 to `SharedBackends(client=...)`, or `shared=` on a preset or policy, selects these async
-backends. Retry budgets stay per process in that case; pass
-`budget=RedisRetryBudget(sync_client, name)` to share them.
+backends, including `AsyncRedisRetryBudget` for shared retry budgets. Use
+`await budget.astats()` to inspect an async budget.
 
 <!-- skip -->
 ```python

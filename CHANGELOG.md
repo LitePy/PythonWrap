@@ -12,6 +12,8 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 ### Added
 
+- Async retries and HTTP transports can use Redis-backed retry budgets without blocking the loop.
+
 - `configure(live=True)` refreshes omitted retry arguments on already-decorated functions.
 
 - OpenAI and Anthropic adapters support per-key token windows backed by shared Redis or SQLite.

@@ -22,6 +22,7 @@ from python_wrap.errors import BulkheadFull
 
 __all__ = [
     "AsyncRedisBreakerState",
+    "AsyncRedisRetryBudget",
     "RedisBreakerState",
     "RedisRetryBudget",
     "SharedBackends",
@@ -237,15 +238,17 @@ class RedisRetryBudget:
             count = self._take_pending()
         self._flush(budget, count)
 
-    def deposit(self, budget: Any) -> None:
+    def _queue_deposit(self) -> int:
         with self._lock:
             self._pending += 1
             due = (
                 self._pending >= self.flush_every
                 or _core.monotonic() - self._flushed_at >= self.flush_interval
             )
-            count = self._take_pending() if due else 0
-        self._flush(budget, count)
+            return self._take_pending() if due else 0
+
+    def deposit(self, budget: Any) -> None:
+        self._flush(budget, self._queue_deposit())
 
     def try_withdraw(self, budget: Any) -> bool:
         self._flush_pending(budget)
@@ -268,6 +271,71 @@ class RedisRetryBudget:
                 return totals
 
         row = self._monitor.call("totals", lambda: self._eval(budget, "totals"), local)
+        return int(row[0]), int(row[1])
+
+
+class AsyncRedisRetryBudget(RedisRetryBudget):
+    """A shared retry budget for a redis.asyncio client."""
+
+    def _eval(self, budget: Any, op: str, count: int = 1) -> Any:
+        raise TypeError("AsyncRedisRetryBudget requires async retry or budget methods")
+
+    def deposit(self, budget: Any) -> None:
+        raise TypeError("use await budget.adeposit() with AsyncRedisRetryBudget")
+
+    def try_withdraw(self, budget: Any) -> bool:
+        raise TypeError("use await budget.atry_withdraw() with AsyncRedisRetryBudget")
+
+    def totals(self, budget: Any) -> tuple[int, int]:
+        raise TypeError("use await budget.astats() with AsyncRedisRetryBudget")
+
+    async def _aeval(self, budget: Any, op: str, count: int = 1) -> Any:
+        width = max(1, math.ceil(budget.window * 1000 / 10))
+        return await _BUDGET_SCRIPT.arun(
+            self.client, 1, self.key, op, width, budget.ratio, budget._reserve, count
+        )
+
+    async def _aflush(self, budget: Any, count: int) -> None:
+        if count <= 0:
+            return
+        if not self._monitor._skipping():
+            try:
+                await self._aeval(budget, "deposit", count)
+            except Exception as exc:
+                self._monitor.failed(exc, "deposit")
+            else:
+                self._monitor.succeeded()
+                return
+        budget._deposit_local(count)
+
+    async def adeposit(self, budget: Any) -> None:
+        await self._aflush(budget, self._queue_deposit())
+
+    async def _aflush_pending(self, budget: Any) -> None:
+        with self._lock:
+            count = self._take_pending()
+        await self._aflush(budget, count)
+
+    async def atry_withdraw(self, budget: Any) -> bool:
+        await self._aflush_pending(budget)
+
+        async def withdraw() -> bool:
+            return int(await self._aeval(budget, "withdraw")) == 1
+
+        def fallback() -> bool:
+            return budget._withdraw_local() if self._monitor.mode == "local" else True
+
+        return await self._monitor.acall("withdraw", withdraw, fallback)
+
+    async def atotals(self, budget: Any) -> tuple[int, int]:
+        await self._aflush_pending(budget)
+
+        def local() -> tuple[int, int]:
+            with budget._lock:
+                totals: tuple[int, int] = budget._totals(budget._slot()[1])
+                return totals
+
+        row = await self._monitor.acall("totals", lambda: self._aeval(budget, "totals"), local)
         return int(row[0]), int(row[1])
 
 
@@ -703,7 +771,8 @@ class SharedBulkhead:
 
 def _async_redis_client(client: Any) -> bool:
     # redis-py's command mixins return awaitables from regular Python methods.
-    return _core.is_async(client.eval) or _core.is_async(getattr(client, "execute_command", None))
+    execute = getattr(client, "execute_command", None)
+    return _core.is_async(client.eval) or (execute is not None and _core.is_async(execute))
 
 
 @dataclass
@@ -755,11 +824,10 @@ class SharedBackends:
     def budget_backend(self, name: str) -> Any:
         if self.budget is not None:
             return self.budget
-        # shortcut: retry budgets are sync only, so an async client keeps them per process;
-        # pass budget=RedisRetryBudget(sync_client, name) to share them.
-        if self.client is None or self.is_async:
+        if self.client is None:
             return None
-        return RedisRetryBudget(self.client, name)
+        kind = AsyncRedisRetryBudget if self.is_async else RedisRetryBudget
+        return kind(self.client, name)
 
 
 def resolve_shared(shared: Any) -> SharedBackends | None:

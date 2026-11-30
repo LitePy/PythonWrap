@@ -276,6 +276,9 @@ its deposits: a first attempt is counted in memory and sent with the next batch,
 `stats` flush the batch first, so a retry always sees every call made in this process. A
 deposit never raises; if the store is down its count moves to the local budget. An idle
 process can hold up to `flush_every - 1` deposits until its next retry or `stats` read.
+For a `redis.asyncio` client, use `AsyncRedisRetryBudget` from `python_wrap.shared`.
+Async decorators and HTTP transports await the backend. In an async `retrying` loop,
+use `async with attempt` to await the budget, and inspect it with `await budget.astats()`.
 
 !!! tip "One budget per dependency"
     Share a budget between the calls that hit the same service. A budget shared by unrelated services lets a failing one spend the retries the others need.

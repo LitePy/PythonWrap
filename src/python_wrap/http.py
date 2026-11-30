@@ -275,42 +275,70 @@ class _Run:
         self.method = str(method).upper()
         self.headers = headers
         self.name = f"http {self.method} {host}".rstrip()
-        if policy.budget is not None:
-            policy.budget.deposit()
 
-    def next_delay(
+    def start(self) -> None:
+        if self.policy.budget is not None:
+            self.policy.budget.deposit()
+
+    async def astart(self) -> None:
+        if self.policy.budget is not None:
+            await self.policy.budget.adeposit()
+
+    def _planned_delay(
         self, attempt: int, response: Any = None, exc: BaseException | None = None
-    ) -> float | None:
+    ) -> tuple[float | None, dict[str, Any]]:
         """The wait before the next attempt, or `None` to stop (response/exception stands)."""
         policy = self.policy
         subject = exc if exc is not None else response
         status = _status_of(response) if exc is None else None
-        if not should_retry(self.method, self.headers, status, exc, policy):
-            return None
         fields: dict[str, Any] = {"attempts": attempt, "exception": exc, "status": status}
+        if not should_retry(self.method, self.headers, status, exc, policy):
+            return None, fields
         if attempt >= policy.max_attempts:
             _core.emit("retry.gave_up", self.name, **fields)
-            return None
+            return None, fields
         wait = retry_delay(subject, attempt, policy)
         if wait is None:
             _core.emit("retry.gave_up", self.name, **fields)
-            return None
+            return None, fields
         left = _deadline_remaining()
         if left is not None and wait >= left:
             _core.emit("retry.gave_up", self.name, **fields)
-            return None
-        if policy.budget is not None and not policy.budget.try_withdraw():
+            return None, fields
+        return wait, fields
+
+    def next_delay(
+        self, attempt: int, response: Any = None, exc: BaseException | None = None
+    ) -> float | None:
+        wait, fields = self._planned_delay(attempt, response, exc)
+        budget = self.policy.budget
+        denied = wait is not None and budget is not None and not budget.try_withdraw()
+        return self._record_delay(wait, fields, denied)
+
+    async def anext_delay(
+        self, attempt: int, response: Any = None, exc: BaseException | None = None
+    ) -> float | None:
+        wait, fields = self._planned_delay(attempt, response, exc)
+        budget = self.policy.budget
+        denied = wait is not None and budget is not None and not await budget.atry_withdraw()
+        return self._record_delay(wait, fields, denied)
+
+    def _record_delay(
+        self, wait: float | None, fields: dict[str, Any], denied: bool
+    ) -> float | None:
+        if denied:
             _core.emit("retry.budget_exhausted", self.name, **fields)
             _core.emit("retry.gave_up", self.name, **fields)
             return None
-        _core.emit(
-            "retry.attempt_failed",
-            self.name,
-            attempt=attempt,
-            exception=exc,
-            status=status,
-            next_delay=wait,
-        )
+        if wait is not None:
+            _core.emit(
+                "retry.attempt_failed",
+                self.name,
+                attempt=fields["attempts"],
+                exception=fields["exception"],
+                status=fields["status"],
+                next_delay=wait,
+            )
         return wait
 
     def succeeded(self, attempt: int) -> None:
@@ -740,6 +768,7 @@ class PolicyTransport:
         full = self._full
         host = _host(request.url)
         run = _Run(full.retry, request.method, request.headers, host)
+        run.start()
         attempt = 0
         while True:
             attempt += 1
@@ -831,17 +860,18 @@ class AsyncPolicyTransport:
         full = self._full
         host = _host(request.url)
         run = _Run(full.retry, request.method, request.headers, host)
+        await run.astart()
         attempt = 0
         while True:
             attempt += 1
             try:
                 response = await full.acall(host, lambda: self._send(request))
             except Exception as exc:
-                wait = run.next_delay(attempt, exc=exc)
+                wait = await run.anext_delay(attempt, exc=exc)
                 if wait is None:
                     raise
             else:
-                wait = run.next_delay(attempt, response=response)
+                wait = await run.anext_delay(attempt, response=response)
                 if wait is None:
                     run.succeeded(attempt)
                     return response
@@ -938,6 +968,7 @@ def mount_policy(
             full = self.http_policy
             host = _host(request.url)
             run = _Run(full.retry, request.method, request.headers, host)
+            run.start()
 
             def once() -> Any:
                 full_timeout = full.requests_timeout(kwargs.get("timeout"))

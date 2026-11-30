@@ -631,3 +631,39 @@ def test_bulkhead_limit_holds_across_two_processes(redis_client):
     assert [worker.exitcode for worker in workers] == [0, 0]
     assert active.value == 0
     assert peak.value <= 2  # the shared capacity holds across both processes
+
+
+def test_async_retry_budget_shares_allowance_on_live_redis(redis_client):
+    import asyncio
+
+    from python_wrap import retry
+    from python_wrap.shared import AsyncRedisRetryBudget, SharedBackends
+
+    name = _name("async-budget")
+    backend = SharedBackends(client=AsyncClient(redis_client)).budget_backend(name)
+    assert isinstance(backend, AsyncRedisRetryBudget)
+    budget = RetryBudget(ratio=0, min_per_second=0.1, window=10, backend=backend)
+    peer = RetryBudget(
+        ratio=0, min_per_second=0.1, window=10, backend=RedisRetryBudget(redis_client, name)
+    )
+    attempts = []
+
+    @retry(max_attempts=3, delay=0, budget=budget)
+    async def fail():
+        attempts.append(1)
+        raise ConnectionError
+
+    async def check():
+        with pytest.raises(ConnectionError):
+            await fail()
+        snapshot = await budget.astats()
+        assert (snapshot.requests, snapshot.retries, snapshot.rejected, snapshot.allowed) == (
+            1,
+            1,
+            1,
+            0,
+        )
+
+    asyncio.run(check())
+    assert len(attempts) == 2
+    assert not peer.try_withdraw()

@@ -365,6 +365,15 @@ class RetryBudget:
             return
         self._deposit_local()
 
+    async def adeposit(self) -> None:
+        """Record a request using either a local or shared budget."""
+        if self.backend is None:
+            self._deposit_local()
+        elif (deposit := getattr(self.backend, "adeposit", None)) is not None:
+            await deposit(self)
+        else:
+            await asyncio.to_thread(self.deposit)
+
     def _deposit_local(self, count: int = 1) -> None:
         with self._lock:
             index, _ = self._slot()
@@ -388,6 +397,19 @@ class RetryBudget:
             return False
         return self._withdraw_local()
 
+    async def atry_withdraw(self) -> bool:
+        """Take one retry from the budget without blocking the event loop."""
+        if self.backend is None:
+            return self._withdraw_local()
+        withdraw = getattr(self.backend, "atry_withdraw", None)
+        if withdraw is None:
+            return await asyncio.to_thread(self.try_withdraw)
+        if await withdraw(self):
+            return True
+        with self._lock:
+            self._rejected += 1
+        return False
+
     def _withdraw_local(self) -> bool:
         with self._lock:
             index, epoch = self._slot()
@@ -396,6 +418,22 @@ class RetryBudget:
                 return True
             self._rejected += 1
             return False
+
+    async def astats(self) -> RetryBudgetStats:
+        """Return a snapshot of the budget from an async caller."""
+        if self.backend is None:
+            return self.stats
+        totals = getattr(self.backend, "atotals", None)
+        if totals is None:
+            return await asyncio.to_thread(lambda: self.stats)
+        requests, retries = await totals(self)
+        with self._lock:
+            return RetryBudgetStats(
+                requests,
+                retries,
+                self._rejected,
+                max(math.floor(self._available(requests, retries)), 0),
+            )
 
     @property
     def stats(self) -> RetryBudgetStats:
@@ -744,6 +782,13 @@ class _Engine:
             self.stats.calls += 1
         return _core.monotonic()
 
+    async def astart_call(self) -> float:
+        if self.budget is not None:
+            await self.budget.adeposit()
+        with self.stats._lock:
+            self.stats.calls += 1
+        return _core.monotonic()
+
     def _start_call_with_budget(self) -> float:
         with self.stats._lock:
             self.stats.calls += 1
@@ -815,7 +860,7 @@ class _Engine:
             return _compute_delay(1, delay, 1.0, self.max_delay, self.jitter)
         return _compute_delay(attempt, self.delay, self.backoff, self.max_delay, self.jitter)
 
-    def _plan(
+    def _planned_delay(
         self,
         attempt: int,
         exc: BaseException | None,
@@ -825,7 +870,6 @@ class _Engine:
     ) -> float | None:
         """The wait before the next attempt, or None to stop (counted and emitted)."""
         wait: float | None = None
-        denied = False
         limit = self.limit()
         if wanted and (limit is None or attempt < limit):
             wait = self._wait_for(attempt, exc, result)
@@ -834,9 +878,39 @@ class _Engine:
             left = _deadline_remaining()
             if wait is not None and left is not None and wait > left:
                 wait = None  # never sleep past the surrounding `deadline`
-            if wait is not None and self.budget is not None and not self.budget.try_withdraw():
-                wait = None
-                denied = True
+        return wait
+
+    def _plan(
+        self,
+        attempt: int,
+        exc: BaseException | None,
+        wanted: bool,
+        started: float,
+        result: Any = None,
+    ) -> float | None:
+        wait = self._planned_delay(attempt, exc, wanted, started, result)
+        denied = wait is not None and self.budget is not None and not self.budget.try_withdraw()
+        return self._record_plan(attempt, exc, wait, denied)
+
+    async def _aplan(
+        self,
+        attempt: int,
+        exc: BaseException | None,
+        wanted: bool,
+        started: float,
+        result: Any = None,
+    ) -> float | None:
+        wait = self._planned_delay(attempt, exc, wanted, started, result)
+        denied = (
+            wait is not None and self.budget is not None and not await self.budget.atry_withdraw()
+        )
+        return self._record_plan(attempt, exc, wait, denied)
+
+    def _record_plan(
+        self, attempt: int, exc: BaseException | None, wait: float | None, denied: bool
+    ) -> float | None:
+        if denied:
+            wait = None
         if wait is None:
             with self.stats._lock:
                 self.stats.gave_up += 1
@@ -961,7 +1035,7 @@ class _Engine:
             return None
         self._record(exc)
         wanted = self.retry_if is None or bool(await _maybe_await(self.retry_if(exc)))
-        wait = self._plan(attempt, exc, wanted, started)
+        wait = await self._aplan(attempt, exc, wanted, started)
         if wait is not None:
             await self._arun_hook(self._state(attempt, exc, None, wait, started))
             self._announce(attempt, exc, None, wait)
@@ -975,7 +1049,7 @@ class _Engine:
 
     async def aresult_failure(self, attempt: int, result: Any, started: float) -> float | None:
         """`result_failure` for async callers."""
-        wait = self._plan(attempt, None, True, started, result)
+        wait = await self._aplan(attempt, None, True, started, result)
         if wait is not None:
             state = self._state(attempt, None, result, wait, started)
             await self._arun_hook(state)
@@ -1311,7 +1385,7 @@ def retry(
             @functools.wraps(af)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
                 engine = current_engine()
-                started = engine.start_call()
+                started = await engine.astart_call()
                 attempt = 1
                 history: list[AttemptRecord] = []
                 while True:
@@ -1377,9 +1451,9 @@ def retry(
 
 
 class _Run:
-    def __init__(self, engine: _Engine) -> None:
+    def __init__(self, engine: _Engine, started: float) -> None:
         self.engine = engine
-        self.started = engine.start_call()
+        self.started = started
 
 
 class Attempt:
@@ -1475,7 +1549,7 @@ class Retrying:
         return self._engine.stats
 
     def __iter__(self) -> Iterator[Attempt]:
-        run = _Run(self._engine)
+        run = _Run(self._engine, self._engine.start_call())
         number = 1
         while True:
             attempt = Attempt(number, run)
@@ -1490,7 +1564,7 @@ class Retrying:
             number += 1
 
     async def __aiter__(self) -> AsyncIterator[Attempt]:
-        run = _Run(self._engine)
+        run = _Run(self._engine, await self._engine.astart_call())
         number = 1
         while True:
             attempt = Attempt(number, run)
