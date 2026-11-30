@@ -389,8 +389,8 @@ Entra ID token refresh, and regional failover.
 
 On Azure, `model=` is the deployment name. Quotas are per deployment and region, so
 pass `limiter_key` to keep one token window per deployment. Each key gets the shared
-limiter's settings. `limiter_key` works with in-process limiters only: a
-`TokenRateLimiter` with `store=` raises `ValueError`.
+limiter's settings. With a shared SQLite or Redis token store, the same key
+uses the same window across processes. This also works with `guard_anthropic`.
 
 `Budget(prices=...)` matches model names by prefix. A deployment name usually does not
 start with the model name, so key prices by deployment name. Prices are dollars per

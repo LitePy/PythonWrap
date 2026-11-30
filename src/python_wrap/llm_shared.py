@@ -337,6 +337,10 @@ class SharedTokenWindow:
         self._fallback: _State | None = None
         self._flock = _fork.ForkSafeLock()
 
+    def named(self, suffix: str) -> SharedTokenWindow:
+        """Open an independent window under this name and suffix."""
+        raise NotImplementedError
+
     # -- storage hook ------------------------------------------------------------
     def _transact(self, op: str, a: float, b: float, capacity: float, rate: float) -> float:
         raise NotImplementedError
@@ -561,6 +565,14 @@ class SQLiteTokenWindow(SharedTokenWindow):
         """The database file."""
         return self._file.path
 
+    def named(self, suffix: str) -> SQLiteTokenWindow:
+        return type(self)(
+            self.path,
+            f"{self.name}:{suffix}",
+            timeout=self._file.timeout,
+            on_backend_error=self.on_backend_error,
+        )
+
     def _once(self, op: str, a: float, b: float, capacity: float, rate: float) -> float:
         with self._file.connection() as conn:
             now = _core.wall_time()
@@ -714,6 +726,14 @@ class RedisTokenWindow(SharedTokenWindow):
             raise ValueError("RedisTokenWindow needs a nonempty prefix")
         self.client, self.prefix = client, prefix
 
+    def named(self, suffix: str) -> RedisTokenWindow:
+        return type(self)(
+            self.client,
+            f"{self.name}:{suffix}",
+            prefix=self.prefix,
+            on_backend_error=self.on_backend_error,
+        )
+
     def _transact(self, op: str, a: float, b: float, capacity: float, rate: float) -> float:
         reply = _LUA_STEP_SCRIPT.run(
             self.client, *_redis_args(self.name, self.prefix, op, a, b, capacity, rate)
@@ -743,6 +763,14 @@ class AsyncRedisTokenWindow(SharedTokenWindow):
         if not prefix:
             raise ValueError("AsyncRedisTokenWindow needs a nonempty prefix")
         self.client, self.prefix = client, prefix
+
+    def named(self, suffix: str) -> AsyncRedisTokenWindow:
+        return type(self)(
+            self.client,
+            f"{self.name}:{suffix}",
+            prefix=self.prefix,
+            on_backend_error=self.on_backend_error,
+        )
 
     def _transact(self, op: str, a: float, b: float, capacity: float, rate: float) -> float:
         raise RuntimeError(

@@ -79,6 +79,7 @@ def guard_anthropic(
     chunk_gap: float | None = None,
     total: float | None = None,
     is_async: bool | None = None,
+    limiter_key: Callable[[Mapping[str, Any]], str] | None = None,
 ) -> GuardedAnthropic:
     """Wrap an Anthropic SDK client so every call is retried, budgeted and rate limited once.
 
@@ -125,6 +126,7 @@ def guard_anthropic(
         client,
         budget=budget,
         limiter=limiter,
+        limiter_key=limiter_key,
         policy=policy,
         attempts=attempts,
         retry=retry,

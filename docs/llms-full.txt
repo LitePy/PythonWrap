@@ -1967,8 +1967,8 @@ Entra ID token refresh, and regional failover.
 
 On Azure, `model=` is the deployment name. Quotas are per deployment and region, so
 pass `limiter_key` to keep one token window per deployment. Each key gets the shared
-limiter's settings. `limiter_key` works with in-process limiters only: a
-`TokenRateLimiter` with `store=` raises `ValueError`.
+limiter's settings. With a shared SQLite or Redis token store, the same key
+uses the same window across processes. This also works with `guard_anthropic`.
 
 `Budget(prices=...)` matches model names by prefix. A deployment name usually does not
 start with the model name, so key prices by deployment name. Prices are dollars per
@@ -4649,7 +4649,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   A stream failed after it had produced output; it is not replayed.
 - `python_wrap.adapters.StreamedToolCall`: `StreamedToolCall(id: str | None, name: str | None, arguments: str, index: int)`
   A tool call assembled from stream events.
-- `python_wrap.adapters.guard_anthropic`: `guard_anthropic(client: Any, *, budget: Budget | None = None, limiter: TokenRateLimiter | None = None, policy: Callable[[Callable[..., Any]], Callable[..., Any]] | None = None, attempts: int = 4, retry: Mapping[str, Any] | None = None, owns_retries: bool = True, trace: bool | Mapping[str, Any] = False, cache_guard: CacheGuard | None = None, read_headers: bool = True, first_token: float | None = None, chunk_gap: float | None = None, total: float | None = None, is_async: bool | None = None) -> GuardedAnthropic`
+- `python_wrap.adapters.guard_anthropic`: `guard_anthropic(client: Any, *, budget: Budget | None = None, limiter: TokenRateLimiter | None = None, policy: Callable[[Callable[..., Any]], Callable[..., Any]] | None = None, attempts: int = 4, retry: Mapping[str, Any] | None = None, owns_retries: bool = True, trace: bool | Mapping[str, Any] = False, cache_guard: CacheGuard | None = None, read_headers: bool = True, first_token: float | None = None, chunk_gap: float | None = None, total: float | None = None, is_async: bool | None = None, limiter_key: Callable[[Mapping[str, Any]], str] | None = None) -> GuardedAnthropic`
   Wrap an Anthropic SDK client so every call is retried, budgeted and rate limited once.
 - `python_wrap.adapters.guard_chat_model`: `guard_chat_model(model: Any, *, budget: Budget | None = None, limiter: TokenRateLimiter | None = None, policy: Callable[[Callable[..., Any]], Callable[..., Any]] | None = None, attempts: int = 4, retry: Mapping[str, Any] | None = None, trace: bool | Mapping[str, Any] = False, first_token: float | None = None, chunk_gap: float | None = None, total: float | None = None) -> GuardedChatModel`
   Wrap a LangChain chat model so each call is retried, budgeted and limited once.

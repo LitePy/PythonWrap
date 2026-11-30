@@ -91,9 +91,26 @@ def test_limiter_key_keeps_one_window_per_deployment() -> None:
     guarded.embeddings.create(model="west", input="b")
     assert set(guarded._limiters) == {"east", "west"}
     assert guarded._limiters["east"] is not guarded._limiters["west"]
-    with pytest.raises(ValueError, match="limiter_key"):
-        guard_openai(
-            azure(seen),
-            limiter=TokenRateLimiter(tokens_per_minute=10, store=object()),
+
+
+def test_limiter_key_shares_windows_by_deployment(tmp_path) -> None:
+    from python_wrap.llm_shared import SQLiteTokenWindow
+
+    store = SQLiteTokenWindow(tmp_path / "tokens.db", "chat")
+
+    def client():
+        return guard_openai(
+            azure([]),
+            limiter=TokenRateLimiter(tokens_per_minute=100, store=store),
             limiter_key=lambda kw: kw["model"],
         )
+
+    first, second = client(), client()
+    east = first._limiting({"model": "east"})._store
+    east_peer = second._limiting({"model": "east"})._store
+    west = second._limiting({"model": "west"})._store
+    assert east.name == east_peer.name == "chat:east"
+    assert west.name == "chat:west"
+    assert east.reserve(100, 100, 0.001) == 0
+    assert east_peer.reserve(100, 100, 0.001) > 0
+    assert west.reserve(100, 100, 0.001) == 0

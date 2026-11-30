@@ -12,6 +12,8 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 ### Added
 
+- OpenAI and Anthropic adapters support per-key token windows backed by shared Redis or SQLite.
+
 - Tagged cache invalidation returns the number of shared writes and supports
   `require_shared=True`. Both cache decorators support `lock_wait=None` to wait
   for the shared lease.

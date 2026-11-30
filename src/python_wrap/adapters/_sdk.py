@@ -40,6 +40,7 @@ from collections.abc import (
 from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast
 
 from python_wrap import _core, _fork
+from python_wrap._runtime import stable_digest
 from python_wrap.errors import PythonWrapError
 from python_wrap.llm import (
     Budget,
@@ -1395,7 +1396,17 @@ class CacheGuard:
 
 
 def _is_async_client(client: Any) -> bool:
-    return type(client).__name__.startswith("Async")
+    if type(client).__name__.startswith("Async"):
+        return True
+    chat = getattr(getattr(client, "chat", None), "completions", None)
+    return any(
+        _core.is_async(getattr(endpoint, "create", None))
+        for endpoint in (
+            chat,
+            getattr(client, "messages", None),
+            getattr(client, "responses", None),
+        )
+    )
 
 
 class _Endpoint:
@@ -1690,10 +1701,6 @@ class GuardedClient:
         is_async: bool | None = None,
         limiter_key: Callable[[Mapping[str, Any]], str] | None = None,
     ) -> None:
-        if limiter_key is not None and getattr(limiter, "_store", None) is not None:
-            # shortcut: per-key windows are in-process only; upgrade when a shared token
-            # window can be cloned under a new name.
-            raise ValueError("limiter_key needs an in-process TokenRateLimiter (no store=)")
         if isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 1:
             raise ValueError(f"attempts must be an integer >= 1, got {attempts!r}")
         if retry is not None and ("max_attempts" in retry or "owns_retries" in retry):
@@ -1711,6 +1718,8 @@ class GuardedClient:
         self.budget, self.limiter, self.policy = budget, limiter, policy
         self.limiter_key = limiter_key
         self._limiters: dict[str, TokenRateLimiter] = {}
+        self._limiter_lock = _fork.ForkSafeLock()
+        self._limiter_overflow = False
         self.attempts = attempts if owns_retries else 1
         self.owns_retries = owns_retries
         self._retry_options = dict(retry or {})
@@ -1787,22 +1796,31 @@ class GuardedClient:
         if self.limiter_key is None or request is None:
             return limiter
         key = str(self.limiter_key(request))
-        found = self._limiters.get(key)
-        if found is None and len(self._limiters) >= _MAX_LIMITER_KEYS:
-            return limiter  # keys may come from requests: never grow without bound
-        if found is None:
-            found = self._limiters.setdefault(
-                key,
-                TokenRateLimiter(
+        with self._limiter_lock:
+            found = self._limiters.get(key)
+            if found is not None:
+                return found
+            if len(self._limiters) < _MAX_LIMITER_KEYS:
+                suffix = re.sub(r"[^A-Za-z0-9._-]", "_", key)[:64]
+                if suffix != key:
+                    suffix += ":" + stable_digest(key)
+                store = limiter._store
+                found = TokenRateLimiter(
                     limiter.tokens_per_minute,
                     estimate=limiter._estimate,
                     usage=limiter.usage,
                     block=limiter.block,
                     max_wait=limiter.max_wait,
-                    name=f"{limiter.name}:{key}",
-                ),
-            )
-        return found
+                    name=f"{limiter.name}:{suffix}",
+                    store=None if store is None else store.named(suffix),
+                )
+                self._limiters[key] = found
+                return found
+            warn = not self._limiter_overflow
+            self._limiter_overflow = True
+        if warn:
+            _core.emit("rate_limit.key_overflow", limiter.name, limit=_MAX_LIMITER_KEYS)
+        return limiter
 
     def _seed(self, headers: Any, request: Mapping[str, Any] | None = None) -> None:
         limiter = self._limiting(request)
