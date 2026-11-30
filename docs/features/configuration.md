@@ -47,6 +47,8 @@ instead. `configure()` sets defaults read at decoration time; a watched policy c
 on every replica without a restart, for example to lower a rate limit or stop retries for one
 dependency during an incident. See [named policies](resilience/named-policies.md).
 
+A policy watch accepts `strict=True` to raise on a failed initial read or invalid mapping. Use `jitter=0.1` to vary the poll interval by up to 10 percent in either direction.
+
 ## Keys
 
 | Key | Effect |

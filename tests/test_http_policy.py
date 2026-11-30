@@ -110,3 +110,13 @@ def test_async_transport() -> None:
 def test_per_host_rejects_a_single_shared_object() -> None:
     with pytest.raises(ValueError):
         HttpPolicy(breaker=CircuitBreaker(name="x"), per_host=True)
+
+
+def test_per_host_guards_evict_least_recently_used() -> None:
+    policy = HttpPolicy(breaker=True, per_host=True, max_hosts=2)
+    first = policy.guards("a")
+    second = policy.guards("b")
+    assert policy.guards("a") is first
+    policy.guards("c")
+    assert policy.guards("a") is first
+    assert policy.guards("b") is not second

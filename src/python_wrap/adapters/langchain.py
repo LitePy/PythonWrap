@@ -45,7 +45,7 @@ def without_retries(model: Any) -> Any:
     bound = getattr(model, "bound", None)
     if bound is not None and hasattr(model, "model_copy"):  # bind_tools() and friends
         return model.model_copy(update={"bound": without_retries(bound)})
-    if not getattr(model, "max_retries", 0):
+    if getattr(model, "max_retries", 0) == 0:
         return model
     fields = {name: getattr(model, name) for name in getattr(model, "model_fields_set", ())}
     try:

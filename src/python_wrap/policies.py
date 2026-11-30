@@ -12,6 +12,7 @@ from __future__ import annotations
 import builtins
 import json
 import os
+import random
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -87,14 +88,27 @@ class Watch:
     first policy resolution (`ensure_running`); `alive` reports False until then.
     """
 
-    def __init__(self, registry: PolicyRegistry, source: PolicySource, interval: float):
+    def __init__(
+        self,
+        registry: PolicyRegistry,
+        source: PolicySource,
+        interval: float,
+        *,
+        strict: bool = False,
+        jitter: float = 0,
+    ):
         self.registry, self.source, self.interval = registry, source, interval
+        self.jitter = jitter
+        self._last_error: tuple[type[Exception], str] | None = None
         self._stop = threading.Event()
         self._last: str | None = None
         self._last_ok: float | None = None
         self._pid = os.getpid()
         self._thread: threading.Thread | None = None
-        self.poll()  # the first read happens now, so a broken source fails loudly
+        if strict:
+            self._read_and_apply()
+        else:
+            self.poll()
         self._start()
 
     def _start(self) -> None:
@@ -130,24 +144,35 @@ class Watch:
         self._pid = os.getpid()
         self._start()
 
+    def _read_and_apply(self) -> bool:
+        mapping = self.source.read()
+        text = json.dumps(mapping, sort_keys=True, default=repr)
+        changed = text != self._last
+        if changed:
+            self.registry.load_from_mapping(mapping)
+            self._last = text
+        self._last_ok = time.monotonic()
+        self._last_error = None
+        return changed
+
     def poll(self) -> bool:
         """Read the source once; apply it if it changed. True when a change was applied."""
         try:
-            mapping = self.source.read()
-            text = json.dumps(mapping, sort_keys=True, default=repr)
-            self._last_ok = time.monotonic()
-            if text == self._last:
-                return False
-            self.registry.load_from_mapping(mapping)
+            return self._read_and_apply()
         except Exception as exc:
-            # A bad mapping keeps the current policies; the source is retried next poll.
-            _core.emit("config.rejected", "policies", error=type(exc).__name__)
+            kind = type(exc).__name__
+            message = "Policy source read or validation failed"
+            _core.emit("config.rejected", "policies", error=kind, message=message)
+            error = (type(exc), str(exc))
+            if error != self._last_error:
+                _core.get_logger(None).warning("%s (%s)", message, kind)
+                self._last_error = error
             return False
-        self._last = text
-        return True
 
     def _run(self, stop: threading.Event) -> None:
-        while not stop.wait(self.interval):
+        while not stop.wait(
+            self.interval * (1 + random.uniform(-self.jitter, self.jitter))  # nosec B311
+        ):
             self.poll()
 
     def stop(self) -> None:
@@ -237,7 +262,9 @@ class PolicyRegistry:
         for watch in list(self._watches):
             watch.ensure_running()
 
-    def watch(self, source: PolicySource, interval: float = 30) -> Watch:
+    def watch(
+        self, source: PolicySource, interval: float = 30, *, strict: bool = False, jitter: float = 0
+    ) -> Watch:
         """Poll ``source`` every ``interval`` seconds and apply each changed mapping.
 
         A whole mapping is validated before it is applied; a bad one keeps the current
@@ -248,7 +275,9 @@ class PolicyRegistry:
         """
         if interval <= 0:
             raise ValueError("interval must be positive")
-        watch = Watch(self, source, interval)
+        if not 0 <= jitter < 1:
+            raise ValueError("jitter must be in [0, 1)")
+        watch = Watch(self, source, interval, strict=strict, jitter=jitter)
         self._watches.append(watch)
         return watch
 

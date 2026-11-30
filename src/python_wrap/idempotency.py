@@ -208,6 +208,15 @@ class SqlResultStore:
             },
         )
 
+    def _abandon(self, conn: Any, key: str, owner: str) -> None:
+        conn.execute(
+            self._sql(
+                f"DELETE FROM {self.table} WHERE idem_key=:k"  # nosec B608
+                " AND owner=:o AND status='running'"
+            ),
+            {"k": name_digest(key), "o": owner},
+        )
+
     # -- the result-store contract used by idempotent ------------------------------------
     def get(self, key: str) -> tuple[Any] | None:
         with self.engine.connect() as conn:
@@ -439,8 +448,15 @@ def _transactional(
             if in_progress == "return_none":
                 return None
             raise AlreadyRunning("idem:" + k)
-        value = func(*args, **kw)
-        store._finish(conn, k, value, retention, owner)
+        try:
+            value = func(*args, **kw)
+            store._finish(conn, k, value, retention, owner)
+        except BaseException as exc:
+            try:
+                store._abandon(conn, k, owner)
+            except Exception as cleanup_error:
+                raise exc from cleanup_error
+            raise
         return value
 
     return wrapper

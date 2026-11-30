@@ -4431,11 +4431,11 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Post a chat message when a circuit breaker reaches a chosen state.
 - `python_wrap.__version__`
   Constant: '0.4.1'
-- `python_wrap.ainvalidate_tags`: `ainvalidate_tags(*names: str, client: Any = None) -> None`
+- `python_wrap.ainvalidate_tags`: `ainvalidate_tags(*names: str, client: Any = None, require_shared: bool = False) -> int`
   `invalidate_tags` for ``redis.asyncio`` clients (amemoize with AsyncRedisStore).
 - `python_wrap.amap_iter`: `amap_iter(fn: Callable[[T], Awaitable[R]], items: Iterable[T] | AsyncIterable[T], *, limit: int, ordered: bool = True, return_exceptions: bool = False) -> AsyncGenerator[Any, None]`
   Apply `fn` to every item, at most `limit` at a time, yielding results as they come.
-- `python_wrap.amemoize`: `amemoize(*, ttl: float | None = None, key: Callable[..., Hashable] | None = None, store: AsyncCacheStore | None = None, cache_none: bool = True, copy_result: bool = False, singleflight: bool = True, stale_ttl: float | datetime.timedelta | None = None, cache_exceptions: type[BaseException] | tuple[type[BaseException], ...] = (), exception_ttl: float | datetime.timedelta | None = None, logger: _core.LoggerLike = None, lock: Any = None, lock_ttl: float = 30, lock_wait: float = 5, tags: Callable[..., Any] | None = None, ttl_jitter: float = 0.0) -> Callable[[F], F]`
+- `python_wrap.amemoize`: `amemoize(*, ttl: float | None = None, key: Callable[..., Hashable] | None = None, store: AsyncCacheStore | None = None, cache_none: bool = True, copy_result: bool = False, singleflight: bool = True, stale_ttl: float | datetime.timedelta | None = None, cache_exceptions: type[BaseException] | tuple[type[BaseException], ...] = (), exception_ttl: float | datetime.timedelta | None = None, logger: _core.LoggerLike = None, lock: Any = None, lock_ttl: float = 30, lock_wait: float | None = 5, tags: Callable[..., Any] | None = None, ttl_jitter: float = 0.0) -> Callable[[F], F]`
   Cache the results of an ``async def`` function in an `AsyncCacheStore`.
 - `python_wrap.aprocess_batches`: `aprocess_batches(items: Iterable[Any], handler: Callable[[Any], Any], *, chunk_size: int = 500, classify: Callable[[Exception], str] = <lambda>, checkpoint: Any = None, on_progress: Callable[[int, int], Any] | None = None) -> BatchResult[Any, Any]`
   Await per-item processing with the same checkpoint and outcome semantics.
@@ -4513,7 +4513,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Walk cause/context and driver .orig links, including cycles, once per exception.
 - `python_wrap.invalidate`: `invalidate(instance: object, *names: str) -> int`
   Forget cached `cached_property` values of ``instance``.
-- `python_wrap.invalidate_tags`: `invalidate_tags(*names: str, client: Any = None) -> None`
+- `python_wrap.invalidate_tags`: `invalidate_tags(*names: str, client: Any = None, require_shared: bool = False) -> int`
   Make every cached entry written with one of these tags miss on its next read.
 - `python_wrap.is_sensitive`: `is_sensitive(name: object, fragments: Iterable[str] | None = None, *, match: str = 'segment') -> bool`
   Return True when ``name`` looks like it holds a secret.
@@ -4535,7 +4535,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Guard an MCP tool-call path with a timeout, retries and a per-server breaker.
 - `python_wrap.measure_memory`: `measure_memory(func: Callable[..., Any] | None = None, /, *, logger: LoggerLike = None, level: int = 20, callback: Callable[[MemoryRecord], None] | None = None, exclusive: bool = True) -> Any`
   Measure the Python memory a call allocates, using `tracemalloc`.
-- `python_wrap.memoize`: `memoize(func: Callable[..., Any] | None = None, /, *, maxsize: int | None = None, ttl: float | datetime.timedelta | Callable[[Any], float | None] | None = None, stale_ttl: float | datetime.timedelta | None = None, typed: bool = False, key: Callable[..., Hashable] | None = None, cache_exceptions: type[BaseException] | tuple[type[BaseException], ...] = (), exception_ttl: float | datetime.timedelta | None = None, store: CacheStore | None = None, per_instance: bool = False, singleflight: bool = False, copy_result: bool = False, logger: _core.LoggerLike = None, lock: Any = None, lock_ttl: float = 30, lock_wait: float = 5, tags: Callable[..., Any] | None = None, ttl_jitter: float = 0.0) -> Any`
+- `python_wrap.memoize`: `memoize(func: Callable[..., Any] | None = None, /, *, maxsize: int | None = None, ttl: float | datetime.timedelta | Callable[[Any], float | None] | None = None, stale_ttl: float | datetime.timedelta | None = None, typed: bool = False, key: Callable[..., Hashable] | None = None, cache_exceptions: type[BaseException] | tuple[type[BaseException], ...] = (), exception_ttl: float | datetime.timedelta | None = None, store: CacheStore | None = None, per_instance: bool = False, singleflight: bool = False, copy_result: bool = False, logger: _core.LoggerLike = None, lock: Any = None, lock_ttl: float = 30, lock_wait: float | None = 5, tags: Callable[..., Any] | None = None, ttl_jitter: float = 0.0) -> Any`
   Cache a function's results per argument values.
 - `python_wrap.message_contains`: `message_contains(*fragments: str, case_sensitive: bool = False) -> Predicate`
   Match any fragment in an exception's message (case-insensitive by default).
@@ -4923,7 +4923,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   The asyncio counterpart of `PolicyTransport` for ``httpx.AsyncClient``.
 - `python_wrap.http.AsyncRetryTransport`: `AsyncRetryTransport(inner: Any, policy: HttpRetryPolicy | None = None)`
   The asyncio counterpart of `RetryTransport` for ``httpx.AsyncClient``.
-- `python_wrap.http.HttpPolicy`: `HttpPolicy(retry: HttpRetryPolicy = <factory>, breaker: Any = None, limiter: Any = None, bulkhead: Any = None, connect_timeout: float | None = None, read_timeout: float | None = None, per_host: bool = False, shared: Any = None, propagate: bool = False)`
+- `python_wrap.http.HttpPolicy`: `HttpPolicy(retry: HttpRetryPolicy = <factory>, breaker: Any = None, limiter: Any = None, bulkhead: Any = None, connect_timeout: float | None = None, read_timeout: float | None = None, per_host: bool = False, shared: Any = None, propagate: bool = False, max_hosts: int = 1000)`
   Retries plus a circuit breaker, rate limiter, bulkhead and timeouts for HTTP calls.
 - `python_wrap.http.IDEMPOTENT_METHODS`
   Constant: frozenset({'DELETE', 'GET', 'HEAD', 'OPTIONS', 'PUT', 'TRACE'})
@@ -5143,7 +5143,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Type alias: python_wrap.policies.PolicySource
 - `python_wrap.policies.RedisSource`: `RedisSource(client: Any, key: str = 'python-wrap:policies')`
   One Redis string key holding the JSON mapping, shared by every replica.
-- `python_wrap.policies.Watch`: `Watch(registry: PolicyRegistry, source: PolicySource, interval: float)`
+- `python_wrap.policies.Watch`: `Watch(registry: PolicyRegistry, source: PolicySource, interval: float, *, strict: bool = False, jitter: float = 0)`
   A running `PolicyRegistry.watch`; ``stop()`` ends it.
 - `python_wrap.policy.ROLES`
   Constant: ('observe', 'validate', 'fallback', 'cache', 'limiter', 'bulkhead', 'breaker', 'retry', 'timeout', 'guard')

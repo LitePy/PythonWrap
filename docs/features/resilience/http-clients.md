@@ -133,7 +133,7 @@ mount_policy(session, policy)
 - 5xx responses and transport errors count as breaker failures; 4xx never do. `breaker=True`
   builds a default breaker (5 failures, 30 s) that uses `configure(shared=...)` when set, so
   every worker shares it.
-- A `429` with `Retry-After` pauses later calls to that host (if a `limiter` is set) instead of
+- A `429` with `Retry-After` pauses later calls to that host instead of
   letting them fail; a wait longer than `max_retry_after` or the deadline raises
   `RateLimitExceeded`.
 - `connect_timeout` / `read_timeout` apply only where the caller set none (`requests` has none
@@ -141,7 +141,8 @@ mount_policy(session, policy)
   [deadline](../resilience/timeout.md).
 - Without `per_host`, pass ready-made objects and every host shares them. With it, pass
   factories `name -> object` (a ready-made object is rejected so state is never shared by
-  accident).
+  accident). `max_hosts` defaults to 1000 and bounds remembered host guards and pauses.
+  An evicted host gets fresh local guards on its next request.
 - `RetryTransport`, `AsyncRetryTransport` and `mount_retries` stay as thin retry-only wrappers.
 
 ## aiohttp and hand-written clients

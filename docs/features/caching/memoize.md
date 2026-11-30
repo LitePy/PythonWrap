@@ -491,6 +491,12 @@ Unlike v0.1, every decorated function gets its own store, even when one `cache(.
 
 `memoize` (and `cache`) emit `cache.hit`, `cache.miss` and `cache.evicted` (field `reason`: `"lru"` or `"ttl"`) to `python_wrap.events` listeners, with the function's qualified name. With `stale_ttl` they also emit `cache.stale` (a stale value was served and a background refresh started; the hit itself is reported as `cache.hit`) and `cache.refresh_failed` (field `exception`). With no listener registered this costs one list check. See [Metrics](../observability/metrics.md) for recipes.
 
+## Shared tags and leases
+
+Use `tags=` to attach versioned tags to entries. In a worker that has not created a tagged cache, pass the Redis client explicitly to `invalidate_tags("orders", client=client, require_shared=True)`. The return value counts successful shared writes. For async Redis clients, await `ainvalidate_tags`.
+
+Use `lock_wait=None` to wait until a shared lease can be acquired. With a finite `lock_wait`, the cache rechecks the stored value when the initial wait expires and continues waiting when the backend confirms a holder is still active.
+
 ## Testing
 
 Use `python_wrap.testing.disable_caching()` to bypass every cache in tests: nothing is read, written or refreshed. `ttl` and `stale_ttl` run on the package clock, so `python_wrap.testing.fake_clock()` makes entries expire or turn stale without waiting (see the example under [Serving stale values](#serving-stale-values-while-refreshing)).

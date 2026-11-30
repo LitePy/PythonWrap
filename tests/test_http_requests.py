@@ -20,7 +20,6 @@ from python_wrap.deadline import deadline  # noqa: E402
 from python_wrap.errors import CircuitOpenError  # noqa: E402
 from python_wrap.http import HttpPolicy, HttpRetryPolicy, mount_policy  # noqa: E402
 from python_wrap.logs import log_context  # noqa: E402
-from python_wrap.ratelimit import RateLimiter  # noqa: E402
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -212,9 +211,7 @@ def test_mount_policy_429_pause(local_server):
     server = local_server
     server.statuses["/limited"] = 429
     server.retry_after["/limited"] = "1"
-    policy = HttpPolicy(
-        limiter=RateLimiter(calls=100, period=1.0), retry=HttpRetryPolicy(max_attempts=1)
-    )
+    policy = HttpPolicy(retry=HttpRetryPolicy(max_attempts=1))
     session = _session()
     mount_policy(session, policy)
 

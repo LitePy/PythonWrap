@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import importlib
 import logging
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -325,12 +326,12 @@ class HttpPolicy:
     """Retries plus a circuit breaker, rate limiter, bulkhead and timeouts for HTTP calls.
 
     Attributes:
-        retry: The `HttpRetryPolicy` (method safety, backoff, ``Retry-After``).
+        retry: The `HttpRetryPolicy` (method safety, backoff, ``Retry-After``). A 429 with
+            ``Retry-After`` pauses later calls to that host.
         breaker: ``True`` (5 failures, 30 s), a `CircuitBreaker`, or with ``per_host`` a
             factory ``name -> CircuitBreaker``. 5xx responses and transport errors count
             as failures; 4xx responses never do.
         limiter: A `RateLimiter`, or with ``per_host`` a factory ``name -> RateLimiter``.
-            A 429 ``Retry-After`` pauses later calls to that host instead of failing them.
         bulkhead: A `Bulkhead`, or with ``per_host`` a factory ``name -> Bulkhead``.
         connect_timeout: Used when the caller set no connect timeout.
         read_timeout: Used when the caller set no read timeout.
@@ -360,13 +361,18 @@ class HttpPolicy:
     per_host: bool = False
     shared: Any = None
     propagate: bool = False
-    _hosts: dict[str, tuple[Any, Any, Any]] = field(
-        default_factory=dict, init=False, repr=False, compare=False
+    max_hosts: int = 1000
+    _hosts: OrderedDict[str, tuple[Any, Any, Any]] = field(
+        default_factory=OrderedDict, init=False, repr=False, compare=False
     )
-    _blocked: dict[str, float] = field(default_factory=dict, init=False, repr=False, compare=False)
+    _blocked: OrderedDict[str, float] = field(
+        default_factory=OrderedDict, init=False, repr=False, compare=False
+    )
     _lock: Any = field(default_factory=_fork.ForkSafeLock, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        if type(self.max_hosts) is not int or self.max_hosts < 1:
+            raise ValueError("max_hosts must be a positive integer")
         for name in ("connect_timeout", "read_timeout"):
             value = getattr(self, name)
             if value is not None and not value > 0:
@@ -422,15 +428,24 @@ class HttpPolicy:
                     for kind in ("breaker", "limiter", "bulkhead")
                 )
                 self._hosts[key] = found
-            return found
+                if len(self._hosts) > self.max_hosts:
+                    evicted, _ = self._hosts.popitem(last=False)
+                else:
+                    evicted = None
+            else:
+                self._hosts.move_to_end(key)
+                evicted = None
+        if evicted is not None:
+            _core.emit("http.host_evicted", f"http:{evicted}")
+        return found
 
     # -- helpers shared by the sync and async paths ------------------------------------
     def _blocked_wait(self, host: str) -> float:
         with self._lock:
-            until = self._blocked.get(host, 0.0)
-        wait = until - _core.monotonic()
-        if wait <= 0:
-            return 0.0
+            wait = self._blocked.get(host, 0.0) - _core.monotonic()
+            if wait <= 0:
+                self._blocked.pop(host, None)
+                return 0.0
         left = _deadline_remaining()
         if wait > self.retry.max_retry_after or (left is not None and wait >= left):
             from python_wrap.errors import RateLimitExceeded
@@ -439,12 +454,16 @@ class HttpPolicy:
         return wait
 
     def _note(self, host: str, response: Any) -> None:
-        if self.limiter is None or _status_of(response) != 429:
+        if _status_of(response) != 429:
             return
         hinted = retry_after_header(response)
         if hinted:
             with self._lock:
-                self._blocked[host] = _core.monotonic() + hinted
+                until = _core.monotonic() + hinted
+                self._blocked[host] = max(until, self._blocked.get(host, 0.0))
+                self._blocked.move_to_end(host)
+                if len(self._blocked) > self.max_hosts:
+                    self._blocked.popitem(last=False)
 
     def _request_headers(self, headers: Any) -> None:
         """Add the request id and the remaining deadline to an outgoing header mapping."""
@@ -490,10 +509,9 @@ class HttpPolicy:
     def call(self, host: str, send: Callable[[], Any]) -> Any:
         """One attempt through the guards: limiter, bulkhead, breaker, then ``send()``."""
         breaker, limiter, bulkhead = self.guards(host)
-        if limiter is not None:
-            wait = self._blocked_wait(host)
-            if wait:
-                _core.sleep(wait)
+        wait = self._blocked_wait(host)
+        if wait:
+            _core.sleep(wait)
 
         def counted() -> Any:
             response = send()
@@ -517,10 +535,9 @@ class HttpPolicy:
     async def acall(self, host: str, send: Callable[[], Awaitable[Any]]) -> Any:
         """`call` for coroutines."""
         breaker, limiter, bulkhead = self.guards(host)
-        if limiter is not None:
-            wait = self._blocked_wait(host)
-            if wait:
-                await _core.async_sleep(wait)
+        wait = self._blocked_wait(host)
+        if wait:
+            await _core.async_sleep(wait)
 
         async def counted() -> Any:
             response = await send()

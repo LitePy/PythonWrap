@@ -102,7 +102,10 @@ def test_watch_applies_changes_keeps_open_breaker_and_reports(tmp_path: Path) ->
         unsubscribe()
     names = [name for name, _ in seen]
     assert names.count("config.changed") == 2
-    assert ("config.rejected", {"error": "JSONDecodeError"}) in seen
+    assert (
+        "config.rejected",
+        {"error": "JSONDecodeError", "message": "Policy source read or validation failed"},
+    ) in seen
 
 
 def test_unchanged_mapping_keeps_generation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -133,3 +136,10 @@ def test_global_registry_reports_generations_in_health() -> None:
     policies.register("health-probe", timeout=1)
     report = health.report()
     assert report["policies"]["generations"]["health-probe"] >= 1
+
+
+def test_strict_watch_rejects_invalid_source_at_start(tmp_path: Path) -> None:
+    path = tmp_path / "policies.json"
+    path.write_text("{", encoding="utf-8")
+    with pytest.raises(json.JSONDecodeError):
+        PolicyRegistry().watch(FileSource(path), strict=True)

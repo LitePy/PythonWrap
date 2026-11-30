@@ -144,8 +144,9 @@ EVENT_NAMES: Mapping[str, str] = MappingProxyType(
         ),
         "config.rejected": (
             "A watched policy source could not be read or validated; the current policies "
-            "stay. function is 'policies'. Fields: error (str, the exception class)."
+            "stay. function is 'policies'. Fields: error (str, the exception class), message (str)."
         ),
+        "http.host_evicted": "A local host guard was evicted. function is the host policy name.",
         "backend.recovered": (
             "A shared backend answered again after backend.error. Fields: backend (str)."
         ),

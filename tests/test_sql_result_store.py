@@ -153,3 +153,23 @@ def test_validation() -> None:
         async def nope() -> None: ...
 
     assert "NVARCHAR(MAX)" in SqlResultStore.ddl("mssql")[0]
+
+
+def test_failed_call_removes_its_claim_even_if_caller_commits(engine: Any) -> None:
+    with engine.begin() as conn:
+        calls = 0
+
+        @idempotent(store=SqlResultStore(engine), connection=lambda: conn)
+        def run() -> int:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise ValueError("failed")
+            return calls
+
+        with pytest.raises(ValueError, match="failed"):
+            run()
+
+    with engine.begin() as conn:
+        assert run() == 2
+        assert run() == 2

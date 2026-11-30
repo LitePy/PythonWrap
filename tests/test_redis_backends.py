@@ -81,10 +81,13 @@ class Client:
     def get(self, key):
         return self.execute("GET", key)
 
+    def mget(self, keys):
+        return self.execute("MGET", *keys)
+
     def set(self, key, value, **kw):
         args = ["SET", key, value]
         for k, v in kw.items():
-            args.extend([k.upper(), v])
+            args.extend([k.upper()] if v is True else [k.upper(), v])
         return self.execute(*args)
 
     def delete(self, *keys):
@@ -428,6 +431,7 @@ def test_redis_failure_rate_needs_volume_and_share(redis_client):
 
 def test_redis_tags_and_stampede_lease_across_wrappers(redis_client):
     from python_wrap import invalidate_tags
+    from python_wrap.caching import _tag_keys
 
     store = RedisStore(redis_client, "tagged:", fail_open=False)
     calls = []
@@ -439,13 +443,16 @@ def test_redis_tags_and_stampede_lease_across_wrappers(redis_client):
 
     lock = RedisLock(redis_client, "memo-locks:")
     workers = [
-        memoize(store=store, ttl=60, lock=lock, tags=lambda sku: [f"sku:{sku}"])(price)
+        memoize(store=store, ttl=60, lock=lock, lock_wait=0.01, tags=lambda sku: [f"sku:{sku}"])(
+            price
+        )
         for _ in range(8)
     ]
     with ThreadPoolExecutor(8) as pool:
         assert set(pool.map(lambda fn: fn("a1"), workers)) == {1}
     assert calls == ["a1"]
-    invalidate_tags("sku:a1", client=redis_client)
+    assert invalidate_tags("sku:a1", client=redis_client, require_shared=True) == 1
+    redis_client.delete(*_tag_keys(["sku:a1"]))
     assert workers[3]("a1") == 2
 
 

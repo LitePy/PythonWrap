@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import hashlib
 import heapq
+import inspect
 import logging
 import math
 import os
@@ -84,6 +85,37 @@ class LocalLease:
                 self._entries.pop(key, None)
             return expires is not None and expires > _core.monotonic()
 
+    def held(self, key: str) -> bool:
+        """True while any owner's lease on ``key`` has not expired."""
+        with self._lock:
+            now = _core.monotonic()
+            return any(expires > now for expires in self._entries.get(key, {}).values())
+
+
+def _held_sync(backend: Any, key: str) -> bool:
+    """Whether the backend reports the lease held. False if unsupported or unavailable."""
+    held = getattr(backend, "held", None)
+    if held is None:
+        return False
+    try:
+        return bool(held(key))
+    except Exception:
+        return False
+
+
+async def _held_async(backend: Any, key: str) -> bool:
+    """Awaitable `_held_sync` for async backends (sync ones are accepted too)."""
+    held = getattr(backend, "held", None)
+    if held is None:
+        return False
+    try:
+        result = held(key)
+        if inspect.isawaitable(result):
+            result = await result
+        return bool(result)
+    except Exception:
+        return False
+
 
 def _validate_request(key: str, token: str, ttl: float, limit: int) -> None:
     if not isinstance(key, str) or not key or not isinstance(token, str) or not token:
@@ -98,6 +130,7 @@ local t=redis.call('TIME'); local now=t[1]*1000+math.floor(t[2]/1000)
 redis.call('ZREMRANGEBYSCORE',KEYS[1],'-inf',now)
 local op=ARGV[1]; local token=ARGV[2]; local ttl=tonumber(ARGV[3]); local limit=tonumber(ARGV[4])
 if op=='release' then return redis.call('ZREM',KEYS[1],token) end
+if op=='held' then return redis.call('ZCARD',KEYS[1]) end
 if op=='renew' then
  if not redis.call('ZSCORE',KEYS[1],token) then return 0 end
 elseif not redis.call('ZSCORE',KEYS[1],token) and redis.call('ZCARD',KEYS[1])>=limit then
@@ -139,6 +172,10 @@ class RedisLock:
     def release(self, key: str, token: str) -> bool:
         return self._call("release", key, token, 1)
 
+    def held(self, key: str) -> bool:
+        """True while the lease key has an unexpired owner (expired owners are trimmed)."""
+        return bool(_LEASE_SCRIPT.run(self.client, 1, self.prefix + key, "held", "-", 1, 1))
+
 
 class RedisSemaphore(RedisLock):
     """The same atomic lease backend, with capacity supplied by Lease(limit=...)."""
@@ -169,6 +206,9 @@ class AsyncRedisLock(RedisLock):
 
     async def release(self, key: str, token: str) -> bool:  # type: ignore[override]
         return await self._call("release", key, token, 1)
+
+    async def held(self, key: str) -> bool:  # type: ignore[override]
+        return bool(await _LEASE_SCRIPT.arun(self.client, 1, self.prefix + key, "held", "-", 1, 1))
 
 
 class AsyncRedisSemaphore(AsyncRedisLock):

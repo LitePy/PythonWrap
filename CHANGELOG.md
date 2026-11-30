@@ -10,6 +10,22 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 ## [Unreleased]
 
+### Added
+
+- Tagged cache invalidation returns the number of shared writes and supports
+  `require_shared=True`. Both cache decorators support `lock_wait=None` to wait
+  for the shared lease.
+- Policy watches support strict startup validation and optional polling jitter.
+- HTTP policies cap cached host state with `max_hosts` (default 1000).
+
+### Fixed
+
+- Shared caches batch tag reads and recreate missing version tokens so deleting
+  a tag key cannot revive an old entry.
+- HTTP policies honor a host's 429 pause without requiring a configured limiter.
+- Failed transactional idempotent calls remove their own unfinished claim.
+- LangChain transport models with `max_retries=None` are rebuilt with retries disabled.
+
 ## [0.4.1] - unreleased
 
 ### Security

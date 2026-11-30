@@ -32,17 +32,16 @@ from python_wrap import _core, _fork
 from python_wrap._backend import _NOT_GIVEN, BackendMonitor, resolve_mode
 from python_wrap._runtime import name_digest, stable_digest
 from python_wrap.caching import (
-    _TAG_PREFIX,
     CacheInfo,
     _async_tag_clients,
     _async_tag_store_owners,
     _await_shared,
-    _decode,
     _exception_types,
     _make_key_builder,
     _register_tag_client,
     _shared_future,
     _tag_versions,
+    _tag_versions_async,
     _ttl_seconds,
 )
 from python_wrap.stores import (
@@ -438,7 +437,7 @@ def amemoize(
     logger: _core.LoggerLike = None,
     lock: Any = None,
     lock_ttl: float = 30,
-    lock_wait: float = 5,
+    lock_wait: float | None = 5,
     tags: Callable[..., Any] | None = None,
     ttl_jitter: float = 0.0,
 ) -> Callable[[F], F]:
@@ -478,7 +477,7 @@ def amemoize(
             process computes a missing key, the others wait up to ``lock_wait`` and read
             the store again. Stale refreshes take it without waiting. Needs ``store``.
         lock_ttl: Seconds the stampede lease lives (renewed while computing).
-        lock_wait: Seconds a process waits for another's computation.
+        lock_wait: Seconds to wait for another process, or None to wait for its lease.
         tags: ``tags(*args, **kwargs)`` returning tag names; see
             `python_wrap.caching.invalidate_tags` and ``ainvalidate_tags``.
         ttl_jitter: Shorten each ttl by a random share up to this (0 to 1).
@@ -530,7 +529,9 @@ def amemoize(
     if not 0 <= ttl_jitter < 1:
         raise ValueError("ttl_jitter must be in [0, 1)")
     tag_client: Any = getattr(store, "client", None) if tags is not None else None
-    tag_async = tag_client is not None and _core.is_async(tag_client.get)
+    tag_async = tag_client is not None and (
+        isinstance(store, AsyncRedisStore) or _core.is_async(tag_client.get)
+    )
     if tag_async:
         _register_tag_client(_async_tag_clients, _async_tag_store_owners, tag_client, store)
     elif tag_client is not None:
@@ -541,10 +542,7 @@ def amemoize(
     async def versions(names: list[str]) -> dict[str, str] | None:
         if not tag_async:
             return _tag_versions(names, tag_client)
-        try:
-            return {n: _decode(await tag_client.get(_TAG_PREFIX + name_digest(n))) for n in names}
-        except Exception:  # unknown versions read as a miss
-            return None
+        return await _tag_versions_async(names, tag_client)
 
     stale_s = _ttl_seconds(stale_ttl)
     exc_types = _exception_types(cache_exceptions)
@@ -586,6 +584,8 @@ def amemoize(
                 _core.emit("cache.hit" if hit else "cache.miss", name)
 
         async def save(k: Hashable, value: Any, is_exc: bool, tv: Any = None) -> None:
+            if tags is not None and tv is None:
+                return
             life = exc_ttl if is_exc else ttl
             if ttl_jitter and life:
                 life *= 1 - random.random() * ttl_jitter  # nosec B311 - not security
@@ -627,13 +627,22 @@ def amemoize(
             """Compute and store, once across processes when ``lock`` is set."""
             if lock is None:
                 return await run(k, args, kwargs)
-            from python_wrap.coordination import AlreadyRunning
+            from python_wrap.coordination import AlreadyRunning, _held_async
 
             lease = lease_for(k, not refreshing)
             try:
                 await lease.__aenter__()
             except AlreadyRunning:
-                lease = None
+                found, value, is_exc, _ = await read(k)
+                if found:
+                    if is_exc:
+                        raise value from None
+                    return value
+                if not refreshing and await _held_async(lease.backend, lease.key):
+                    lease.timeout = None
+                    await lease.__aenter__()
+                else:
+                    lease = None
             try:
                 if lease is None or not refreshing:
                     found, value, is_exc, stale = await read(k)
