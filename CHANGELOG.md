@@ -16,7 +16,8 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
   `require_shared=True`. Both cache decorators support `lock_wait=None` to wait
   for the shared lease.
 - Policy watches support strict startup validation and optional polling jitter.
-- HTTP policies cap cached host state with `max_hosts` (default 1000).
+- HTTP policies cap cached host state with `max_hosts` (default 1000), accept
+  limiter and bulkhead mappings, and share 429 pauses through Redis.
 
 ### Fixed
 

@@ -74,6 +74,11 @@ circuit breaker, timeout, policies, presets) is now frozen ahead of 1.0.
 The stable core is frozen: retry, circuit breaker, timeout and deadline, policies, presets,
 errors and events. It does not change incompatibly before 1.0.
 
+For shared HTTP policies, `HttpPolicy(shared=redis, per_host=True)` shares
+429 pauses across processes. Pass `limiter={"calls": 50, "period": 1}` and
+`bulkhead={"max_concurrent": 8}` to share those per-host guards as well.
+See [HTTP clients](https://pythonwrap.readthedocs.io/en/latest/features/resilience/http-clients/).
+
 Provisional modules may change in a minor release. They are `shared`, `coordination`,
 `quotas`, `stores`, `http` and `celery` (target 0.5.0), and `async_cache`, `web`,
 `exporters` and `observability` (target 0.6.0). The newer integrations (dashboard, chaos,

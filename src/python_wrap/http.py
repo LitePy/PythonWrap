@@ -14,17 +14,22 @@ retryable status nor on a transport error, because the server may already have a
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import importlib
 import logging
+import math
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from python_wrap import _core, _fork
+from python_wrap._backend import BackendMonitor
+from python_wrap._runtime import name_digest
 from python_wrap.deadline import remaining as _deadline_remaining
 from python_wrap.retry import RetryBudget, _compute_delay, http_status, retry, retry_after_header
+from python_wrap.shared import _async_redis_client
 
 __all__ = [
     "IDEMPOTENT_METHODS",
@@ -321,6 +326,10 @@ class _ServerError(Exception):
         self.response = response
 
 
+def _pause_key(host: str) -> str:
+    return "python-wrap:http-pause:" + name_digest(host)
+
+
 @dataclass(frozen=True)
 class HttpPolicy:
     """Retries plus a circuit breaker, rate limiter, bulkhead and timeouts for HTTP calls.
@@ -368,6 +377,15 @@ class HttpPolicy:
     _blocked: OrderedDict[str, float] = field(
         default_factory=OrderedDict, init=False, repr=False, compare=False
     )
+    _pause_checks: OrderedDict[str, float] = field(
+        default_factory=OrderedDict, init=False, repr=False, compare=False
+    )
+    _pause_monitor: BackendMonitor = field(
+        default_factory=lambda: BackendMonitor("http", "pause", "allow", register=False),
+        init=False,
+        repr=False,
+        compare=False,
+    )
     _lock: Any = field(default_factory=_fork.ForkSafeLock, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -380,6 +398,17 @@ class HttpPolicy:
         for name in ("limiter", "bulkhead"):
             if getattr(self, name) is True:
                 raise ValueError(f"{name}=True is not allowed: pass the object or a factory")
+        for kind, required in (
+            ("limiter", {"calls", "period"}),
+            ("bulkhead", {"max_concurrent"}),
+        ):
+            options = getattr(self, kind)
+            if isinstance(options, Mapping):
+                if options.keys() != required:
+                    raise ValueError(
+                        f"{kind} mapping requires exactly {', '.join(sorted(required))}"
+                    )
+                object.__setattr__(self, kind, dict(options))
         if self.per_host:
             from python_wrap.bulkhead import Bulkhead
             from python_wrap.circuit import CircuitBreaker
@@ -395,6 +424,18 @@ class HttpPolicy:
 
     # -- per-host state ----------------------------------------------------------------
     def _build(self, kind: str, value: Any, name: str) -> Any:
+        if isinstance(value, Mapping) and kind in ("limiter", "bulkhead"):
+            from python_wrap.bulkhead import Bulkhead
+            from python_wrap.concurrency import RateLimiter
+            from python_wrap.shared import resolve_shared
+
+            sb = resolve_shared(self.shared)
+            if kind == "bulkhead":
+                lease = None if sb is None else sb.lease_backend()
+                return Bulkhead(value["max_concurrent"], name=name, backend=lease)
+            calls, period = value["calls"], value["period"]
+            window = None if sb is None else sb.rate_window(name, calls, period)
+            return RateLimiter(calls, period, name=name, backend=window)
         if value is None or (not callable(value) and value is not True):
             return value
         if value is True:  # only the breaker has a default
@@ -453,17 +494,82 @@ class HttpPolicy:
             raise RateLimitExceeded(f"{host} asked clients to wait {wait:.1f}s", retry_after=wait)
         return wait
 
-    def _note(self, host: str, response: Any) -> None:
-        if _status_of(response) != 429:
+    def _pause_client(self) -> Any:
+        from python_wrap.shared import resolve_shared
+
+        shared = resolve_shared(self.shared)
+        return None if shared is None else shared.client
+
+    def _should_read_pause(self, host: str) -> bool:
+        now = _core.monotonic()
+        with self._lock:
+            previous = self._pause_checks.get(host)
+            if previous is not None and now - previous < 1:
+                return False
+            self._pause_checks[host] = now
+            self._pause_checks.move_to_end(host)
+            if len(self._pause_checks) > self.max_hosts:
+                self._pause_checks.popitem(last=False)
+            return True
+
+    def _remember_pause(self, host: str, seconds: float) -> None:
+        if seconds <= 0:
             return
-        hinted = retry_after_header(response)
+        with self._lock:
+            until = _core.monotonic() + seconds
+            self._blocked[host] = max(until, self._blocked.get(host, 0.0))
+            self._blocked.move_to_end(host)
+            if len(self._blocked) > self.max_hosts:
+                self._blocked.popitem(last=False)
+
+    def _read_pause(self, host: str) -> None:
+        client = self._pause_client()
+        if client is not None and self._should_read_pause(host):
+            millis = self._pause_monitor.call(
+                "pttl", lambda: client.pttl(_pause_key(host)), lambda: 0
+            )
+            self._remember_pause(host, millis / 1000)
+
+    async def _aread_pause(self, host: str) -> None:
+        client = self._pause_client()
+        if client is None:
+            return
+        if not _async_redis_client(client):
+            await asyncio.to_thread(self._read_pause, host)
+        elif self._should_read_pause(host):
+            millis = await self._pause_monitor.acall(
+                "pttl", lambda: client.pttl(_pause_key(host)), lambda: 0
+            )
+            self._remember_pause(host, millis / 1000)
+
+    def _note(self, host: str, response: Any) -> None:
+        hinted = retry_after_header(response) if _status_of(response) == 429 else None
         if hinted:
-            with self._lock:
-                until = _core.monotonic() + hinted
-                self._blocked[host] = max(until, self._blocked.get(host, 0.0))
-                self._blocked.move_to_end(host)
-                if len(self._blocked) > self.max_hosts:
-                    self._blocked.popitem(last=False)
+            self._remember_pause(host, hinted)
+            client = self._pause_client()
+            if client is not None:
+                self._pause_monitor.call(
+                    "set",
+                    lambda: client.set(_pause_key(host), "1", px=math.ceil(hinted * 1000)),
+                    lambda: None,
+                )
+
+    async def _anote(self, host: str, response: Any) -> None:
+        hinted = retry_after_header(response) if _status_of(response) == 429 else None
+        if not hinted:
+            return
+        client = self._pause_client()
+        if client is None:
+            self._remember_pause(host, hinted)
+        elif not _async_redis_client(client):
+            await asyncio.to_thread(self._note, host, response)
+        else:
+            self._remember_pause(host, hinted)
+            await self._pause_monitor.acall(
+                "set",
+                lambda: client.set(_pause_key(host), "1", px=math.ceil(hinted * 1000)),
+                lambda: None,
+            )
 
     def _request_headers(self, headers: Any) -> None:
         """Add the request id and the remaining deadline to an outgoing header mapping."""
@@ -508,7 +614,9 @@ class HttpPolicy:
 
     def call(self, host: str, send: Callable[[], Any]) -> Any:
         """One attempt through the guards: limiter, bulkhead, breaker, then ``send()``."""
+        host = host.lower().rstrip(".")
         breaker, limiter, bulkhead = self.guards(host)
+        self._read_pause(host)
         wait = self._blocked_wait(host)
         if wait:
             _core.sleep(wait)
@@ -534,7 +642,9 @@ class HttpPolicy:
 
     async def acall(self, host: str, send: Callable[[], Awaitable[Any]]) -> Any:
         """`call` for coroutines."""
+        host = host.lower().rstrip(".")
         breaker, limiter, bulkhead = self.guards(host)
+        await self._aread_pause(host)
         wait = self._blocked_wait(host)
         if wait:
             await _core.async_sleep(wait)
@@ -555,7 +665,7 @@ class HttpPolicy:
                 response = await breaker.call(counted) if breaker is not None else await counted()
         except _ServerError as exc:
             response = exc.response
-        self._note(host, response)
+        await self._anote(host, response)
         return response
 
 

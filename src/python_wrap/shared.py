@@ -701,6 +701,11 @@ class SharedBulkhead:
                 self._active -= 1
 
 
+def _async_redis_client(client: Any) -> bool:
+    # redis-py's command mixins return awaitables from regular Python methods.
+    return _core.is_async(client.eval) or _core.is_async(getattr(client, "execute_command", None))
+
+
 @dataclass
 class SharedBackends:
     """The shared stores a preset or policy uses, built from one Redis client.
@@ -720,7 +725,7 @@ class SharedBackends:
     @property
     def is_async(self) -> bool:
         """True for a ``redis.asyncio`` client: layers are built from the async classes."""
-        return self.client is not None and _core.is_async(self.client.eval)
+        return self.client is not None and _async_redis_client(self.client)
 
     def breaker(self) -> Any:
         if self.breaker_state is not None:
@@ -735,7 +740,7 @@ class SharedBackends:
         client = self.window if self.window is not None else self.client
         if client is None:
             return None
-        kind = AsyncRedisWindow if _core.is_async(client.eval) else RedisWindow
+        kind = AsyncRedisWindow if _async_redis_client(client) else RedisWindow
         return kind(client, f"python-wrap:window:{name}", calls=calls, period=period)
 
     def lease_backend(self) -> Any:

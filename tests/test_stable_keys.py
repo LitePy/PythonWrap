@@ -55,6 +55,7 @@ _NAME_CALLS = {
     "async_cache.py": {"n", "name"},
     "idempotency.py": {"key", "results.prefix"},
     "quotas.py": {"None"},
+    "http.py": {"host"},
 }
 _BARE_DIGEST = re.compile(r"(?<![\w.])digest\(")
 _NAME_DIGEST = re.compile(r"\bname_digest\(([^()]*)\)")

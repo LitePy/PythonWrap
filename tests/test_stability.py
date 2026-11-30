@@ -110,6 +110,7 @@ def test_shared_backend_key_formats_are_frozen():
     from python_wrap._runtime import digest
     from python_wrap.caching import _TAG_PREFIX
     from python_wrap.coordination import RedisLock
+    from python_wrap.http import _pause_key
     from python_wrap.idempotency import SqlResultStore
     from python_wrap.shared import RedisBreakerState, RedisRetryBudget
     from python_wrap.stores import KEY_FORMAT
@@ -126,6 +127,7 @@ def test_shared_backend_key_formats_are_frozen():
     assert RedisRetryBudget(None, "vendor").key == f"python-wrap:budget:{{{VENDOR_DIGEST}}}"
     assert RedisLock(None).prefix == "python-wrap:lease:"
     assert _TAG_PREFIX == "python-wrap:tag:"
+    assert _pause_key("vendor") == f"python-wrap:http-pause:{VENDOR_DIGEST}"
     assert KEY_FORMAT == "k2:"
     table = SqlResultStore.ddl("postgresql")[0]
     for column in ("idem_key", "status", "owner", "result", "expires_at"):

@@ -143,6 +143,10 @@ mount_policy(session, policy)
   factories `name -> object` (a ready-made object is rejected so state is never shared by
   accident). `max_hosts` defaults to 1000 and bounds remembered host guards and pauses.
   An evicted host gets fresh local guards on its next request.
+- With `shared=` set to a Redis client, policies share 429 pauses and check Redis at
+  most once per second per remembered host. A store failure leaves the local pause
+  in effect. Use `limiter={"calls": 50, "period": 1}` and
+  `bulkhead={"max_concurrent": 8}` to build guards backed by the same Redis client.
 - `RetryTransport`, `AsyncRetryTransport` and `mount_retries` stay as thin retry-only wrappers.
 
 ## aiohttp and hand-written clients
