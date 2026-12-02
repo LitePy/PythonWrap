@@ -9,24 +9,38 @@ per-attempt ``policy`` and the `TokenRateLimiter` (lowered to the provider's
 rate-limit headers when ``response_metadata["headers"]`` carries them).
 ``stream``/``astream`` return a `ResumableStream`: reopened only before any output.
 
-`PythonWrapCallback` only observes (usage, latency, errors) and emits the
-``genai.llm_call`` event, for code paths where the model cannot be wrapped.
+`PythonWrapCallback` emits the ``genai.llm_call`` event and can optionally account for
+usage on code paths where the model cannot be wrapped.
 
-LangChain is never imported here.
+LangChain is imported lazily when constructing a guard.
 """
 
 from __future__ import annotations
 
+import contextvars
+import functools
+import importlib
 import time
 import uuid
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from python_wrap import _core
+from python_wrap import _core, _fork
 from python_wrap.adapters._sdk import GuardedClient, ResumableStream
-from python_wrap.llm import Budget, TokenRateLimiter, read_usage
+from python_wrap.llm import Budget, TokenRateLimiter, estimate_tokens, read_usage
 
-__all__ = ["GuardedChatModel", "PythonWrapCallback", "guard_chat_model", "without_retries"]
+__all__ = [
+    "GuardedChatModel",
+    "GuardedEmbeddings",
+    "PythonWrapCallback",
+    "guard_chat_model",
+    "guard_embeddings",
+    "without_retries",
+]
+
+_guard_active: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "python_wrap_langchain_guard_active", default=False
+)
 
 
 def without_retries(model: Any) -> Any:
@@ -77,6 +91,15 @@ def _text(value: Any) -> str:
     return str(value)
 
 
+def _stream_config(config: Any) -> dict[str, Any]:
+    settings = dict(config or {})
+    settings["metadata"] = {
+        **(settings.get("metadata") or {}),
+        "python_wrap_langchain_guarded": True,
+    }
+    return settings
+
+
 def _headers(result: Any) -> Any:
     meta = getattr(result, "response_metadata", None)
     return meta.get("headers") if isinstance(meta, Mapping) else None
@@ -85,41 +108,70 @@ def _headers(result: Any) -> Any:
 class GuardedChatModel:
     """The wrapper `guard_chat_model` returns.
 
-    ``invoke``, ``ainvoke``, ``stream`` and ``astream`` are guarded; every other attribute
-    is the retry-free model's (``batch`` and tools such as ``bind_tools`` are not guarded).
+    Invocation, streaming, and bindings retain the same guard settings.
 
     Attributes:
         raw: The model you passed.
         model: The copy calls go through (``max_retries=0``).
     """
 
-    def __init__(self, model: Any, **options: Any) -> None:
+    def __init__(
+        self, model: Any, *, _shared: GuardedChatModel | None = None, **options: Any
+    ) -> None:
         self.raw = model
-        self.model = without_retries(model)
-        self._sync = GuardedClient(_NoSdk(), system="langchain", is_async=False, **options)
-        self._async = GuardedClient(_NoSdk(), system="langchain", is_async=True, **options)
+        self.model = without_retries(model) if _shared is None else model
+        if _shared is None:
+            self._sync = GuardedClient(_NoSdk(), system="langchain", is_async=False, **options)
+            self._async = GuardedClient(_NoSdk(), system="langchain", is_async=True, **options)
+        else:
+            self._sync, self._async = _shared._sync, _shared._async
         self._invoke = self._sync._compose("langchain.invoke", self._attempt)
         self._ainvoke = self._async._compose("langchain.ainvoke", self._aattempt)
+
+    def bind(self, **kwargs: Any) -> GuardedChatModel:
+        return type(self)(self.model.bind(**kwargs), _shared=self)
+
+    def bind_tools(self, *args: Any, **kwargs: Any) -> GuardedChatModel:
+        return type(self)(self.model.bind_tools(*args, **kwargs), _shared=self)
+
+    def with_config(self, *args: Any, **kwargs: Any) -> GuardedChatModel:
+        return type(self)(self.model.with_config(*args, **kwargs), _shared=self)
+
+    def with_structured_output(self, *args: Any, **kwargs: Any) -> GuardedChatModel:
+        return type(self)(self.model.with_structured_output(*args, **kwargs), _shared=self)
+
+    def with_fallbacks(self, fallbacks: Any, **kwargs: Any) -> GuardedChatModel:
+        guarded = [without_retries(getattr(model, "model", model)) for model in fallbacks]
+        return type(self)(self.model.with_fallbacks(guarded, **kwargs), _shared=self)
+
+    def with_retry(self, *args: Any, **kwargs: Any) -> Any:
+        raise ValueError("python-wrap owns the retries")
 
     def _attempt(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
         request = {"input": _text(input)}
         cost = self._sync._reserve((), request, "langchain.invoke")
+        token = _guard_active.set(True)
         try:
             result = self.model.invoke(input, config, **kwargs)
         except BaseException as exc:
             self._sync._failed(cost, exc, request)
             raise
+        finally:
+            _guard_active.reset(token)
         self._sync._settled(cost, result, _headers(result), request)
         return result
 
     async def _aattempt(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
         request = {"input": _text(input)}
         cost = await self._async._areserve((), request, "langchain.ainvoke")
+        token = _guard_active.set(True)
         try:
             result = await self.model.ainvoke(input, config, **kwargs)
         except BaseException as exc:
             self._async._failed(cost, exc, request)
             raise
+        finally:
+            _guard_active.reset(token)
         self._async._settled(cost, result, _headers(result), request)
         return result
 
@@ -135,7 +187,7 @@ class GuardedChatModel:
         admission = self._sync._admit((input,), request, "langchain.stream")
         return self._sync._resumable(
             "langchain.stream",
-            lambda: self.model.stream(input, config, **kwargs),
+            lambda: self.model.stream(input, _stream_config(config), **kwargs),
             admission,
             request,
         )
@@ -146,7 +198,7 @@ class GuardedChatModel:
         admission = await self._async._aadmit((input,), request, "langchain.astream")
         stream = self._async._resumable(
             "langchain.astream",
-            lambda: self.model.astream(input, config, **kwargs),
+            lambda: self.model.astream(input, _stream_config(config), **kwargs),
             admission,
             request,
         )
@@ -160,6 +212,21 @@ class GuardedChatModel:
 
     def __repr__(self) -> str:
         return f"GuardedChatModel({type(self.raw).__name__}, attempts={self._sync.attempts})"
+
+
+@functools.lru_cache(maxsize=1)
+def _runnable_class() -> type[GuardedChatModel]:
+    try:
+        runnable = importlib.import_module("langchain_core.runnables").Runnable
+    except ModuleNotFoundError as exc:
+        if exc.name != "langchain_core":
+            raise
+        return GuardedChatModel
+
+    class _GuardedRunnable(GuardedChatModel, runnable):  # type: ignore[misc, valid-type]
+        pass
+
+    return _GuardedRunnable
 
 
 def guard_chat_model(
@@ -208,7 +275,7 @@ def guard_chat_model(
         assert guard_chat_model(FakeModel()).invoke("hello")["content"] == "hi"
         ```
     """
-    return GuardedChatModel(
+    return _runnable_class()(
         model,
         budget=budget,
         limiter=limiter,
@@ -222,12 +289,88 @@ def guard_chat_model(
     )
 
 
+class GuardedEmbeddings:
+    """Apply retry, budget and token limits to a LangChain embeddings model."""
+
+    def __init__(self, model: Any, **options: Any) -> None:
+        self.raw = model
+        self.model = without_retries(model)
+        self._sync = GuardedClient(_NoSdk(), system="langchain", is_async=False, **options)
+        self._async = GuardedClient(_NoSdk(), system="langchain", is_async=True, **options)
+        self._embed = self._sync._compose("langchain.embed", self._attempt)
+        self._aembed = self._async._compose("langchain.aembed", self._aattempt)
+
+    @staticmethod
+    def _response(value: Any, tokens: int) -> dict[str, Any]:
+        return {"value": value, "usage": {"input_tokens": tokens, "output_tokens": 0}}
+
+    def _attempt(self, text: Any, method: str, **kwargs: Any) -> Any:
+        request = {"input": text}
+        reserved = self._sync._reserve((), request, "langchain.embed")
+        try:
+            value = getattr(self.model, method)(text, **kwargs)
+        except BaseException as exc:
+            self._sync._failed(reserved, exc, request)
+            raise
+        tokens = (
+            reserved if self._sync._limiting(request) is not None else estimate_tokens(**request)
+        )
+        return self._response(value, tokens)
+
+    async def _aattempt(self, text: Any, method: str, **kwargs: Any) -> Any:
+        request = {"input": text}
+        reserved = await self._async._areserve((), request, "langchain.aembed")
+        limiter = self._async._limiting(request)
+        try:
+            value = await getattr(self.model, method)(text, **kwargs)
+        except BaseException:
+            if limiter is not None:
+                await limiter._asettle(reserved, 0)
+            raise
+        tokens = reserved if limiter is not None else estimate_tokens(**request)
+        return self._response(value, tokens)
+
+    def embed_documents(self, texts: list[str], **kwargs: Any) -> list[list[float]]:
+        result: list[list[float]] = self._embed(texts, "embed_documents", **kwargs)["value"]
+        return result
+
+    def embed_query(self, text: str, **kwargs: Any) -> list[float]:
+        result: list[float] = self._embed(text, "embed_query", **kwargs)["value"]
+        return result
+
+    async def aembed_documents(self, texts: list[str], **kwargs: Any) -> list[list[float]]:
+        result: list[list[float]] = (await self._aembed(texts, "aembed_documents", **kwargs))[
+            "value"
+        ]
+        return result
+
+    async def aembed_query(self, text: str, **kwargs: Any) -> list[float]:
+        result: list[float] = (await self._aembed(text, "aembed_query", **kwargs))["value"]
+        return result
+
+
+def guard_embeddings(
+    model: Any,
+    *,
+    budget: Budget | None = None,
+    limiter: TokenRateLimiter | None = None,
+    policy: Callable[[Callable[..., Any]], Callable[..., Any]] | None = None,
+    attempts: int = 4,
+    retry: Mapping[str, Any] | None = None,
+) -> GuardedEmbeddings:
+    """Guard embedding calls and charge estimated input tokens."""
+    return GuardedEmbeddings(
+        model, budget=budget, limiter=limiter, policy=policy, attempts=attempts, retry=retry
+    )
+
+
 class PythonWrapCallback:
     """A LangChain callback handler that observes calls and emits ``genai.llm_call``.
 
     Use it where a model cannot be wrapped (inside a chain built elsewhere):
     ``model.invoke(prompt, config={"callbacks": [PythonWrapCallback()]})``. It records
-    tokens, latency, model and errors; it never changes a call and captures no content.
+    tokens, latency, model and errors. Pass a budget or limiter to account for usage
+    on unguarded calls. It captures no content.
     Duck-typed: LangChain need not be importable when it is created.
     """
 
@@ -237,20 +380,35 @@ class PythonWrapCallback:
     raise_error = False
     run_inline = True
 
-    def __init__(self, name: str = "langchain") -> None:
-        self.name = name
-        self._started: dict[Any, tuple[float, float]] = {}
+    def __init__(
+        self,
+        name: str = "langchain",
+        *,
+        budget: Budget | None = None,
+        limiter: TokenRateLimiter | None = None,
+    ) -> None:
+        self.name, self.budget, self.limiter = name, budget, limiter
+        self._started: dict[Any, tuple[float, float, bool]] = {}
+        self._lock = _fork.ForkSafeLock()
+
+    def _start(self, run_id: Any, metadata: Any) -> None:
+        guarded = _guard_active.get() or bool((metadata or {}).get("python_wrap_langchain_guarded"))
+        with self._lock:
+            self._started[run_id] = (time.monotonic(), time.time(), guarded)
+            if len(self._started) > 10_000:
+                del self._started[next(iter(self._started))]
 
     def on_llm_start(self, serialized: Any, prompts: Any, *, run_id: Any = None, **_: Any) -> None:
-        self._started[run_id] = (time.monotonic(), time.time())
+        self._start(run_id, _.get("metadata"))
 
     def on_chat_model_start(
         self, serialized: Any, messages: Any, *, run_id: Any = None, **_: Any
     ) -> None:
-        self._started[run_id] = (time.monotonic(), time.time())
+        self._start(run_id, _.get("metadata"))
 
     def _emit(self, run_id: Any, status: str, **fields: Any) -> None:
-        began, wall = self._started.pop(run_id, (time.monotonic(), time.time()))
+        with self._lock:
+            began, wall, _ = self._started.pop(run_id, (time.monotonic(), time.time(), False))
         _core.emit(
             "genai.llm_call",
             self.name,
@@ -276,6 +434,13 @@ class PythonWrapCallback:
                 for generation in batch:
                     usage = read_usage(getattr(generation, "message", None)) or usage
         model = output.get("model_name") or (usage.model if usage else None)
+        with self._lock:
+            started = self._started.get(run_id)
+        if usage is not None and not (started[2] if started else _guard_active.get()):
+            if self.budget is not None:
+                self.budget.record(usage)
+            if self.limiter is not None:
+                self.limiter.settle(0, usage.total_tokens)
         self._emit(
             run_id,
             "ok",

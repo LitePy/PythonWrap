@@ -95,9 +95,12 @@ under it is rebuilt, and the binding is kept.
 If you only need the rebuild, call `without_retries(model)`. It returns the same model
 with `max_retries=0` and no python-wrap layers.
 
-Only `invoke`, `ainvoke`, `stream` and `astream` are guarded. Every other attribute,
-such as `batch` or `bind_tools`, belongs to the retry-free model and is not guarded.
-Use the guarded model for the calls that must be counted and retried.
+The guard is a LangChain Runnable. Use it in a pipe such as `prompt | guarded | parser`.
+`batch` and `abatch` run each input through the guard. Tool bindings, structured output,
+configuration bindings, and fallbacks retain the guard settings.
+
+Use `guard_embeddings(model, budget=budget, limiter=limiter)` for sync and async document
+and query embeddings. The guard charges estimated input tokens.
 
 ## Streams
 
@@ -113,9 +116,9 @@ for the stream rules, which are the same here.
 ## Observe without wrapping
 
 When the model cannot be wrapped, for example inside a chain you do not build, add
-`PythonWrapCallback` to the callbacks. It only observes: tokens, latency, model and
-errors go into the `genai.llm_call` event. It captures no content and never changes a
-call.
+`PythonWrapCallback` to the callbacks. Tokens, latency, model and errors go into the
+`genai.llm_call` event. Pass `budget=` or `limiter=` to account for observed usage.
+Callbacks skip accounting when the call already runs through the guard.
 
 <!-- skip -->
 ```python

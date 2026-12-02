@@ -12,6 +12,10 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 ### Added
 
+- LangChain guards compose as runnables, preserve guards on bindings, and cover embeddings.
+
+- SQL idempotency supports async connections, database-clock expiration, and sequential DDL.
+
 - Async retries and HTTP transports can use Redis-backed retry budgets without blocking the loop.
 
 - `configure(live=True)` refreshes omitted retry arguments on already-decorated functions.

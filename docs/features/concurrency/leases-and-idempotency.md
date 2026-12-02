@@ -143,12 +143,16 @@ own database, through a SQLAlchemy `Engine`. It works the same on PostgreSQL, SQ
 and SQLite. The table is never created for you: `SqlResultStore.ddl("postgresql")`
 (or `"mssql"` or `"sqlite"`) returns the CREATE TABLE and CREATE INDEX statements, and
 you run them in a migration. Call `store.purge_expired()` from a scheduled job to delete
-expired rows.
+expired rows. Use `SqlResultStore(engine, clock="database")` to compare and assign
+expiry on the server clock. Both clock modes store Unix milliseconds. For new tables,
+`SqlResultStore.ddl(dialect, layout="sequential")` creates a sequential primary key and
+a unique index on the digest. The default hash layout remains compatible with existing tables.
 
 When the function writes to the same database, pass `connection=` with a callable that
 returns the SQLAlchemy `Connection` in use. The key is then recorded in your transaction,
 so the key and the write commit or roll back together. A retry after a crash runs once.
-Only sync functions are supported.
+Async functions use a SQLAlchemy `AsyncConnection` returned by the provider.
+A plain `SqlResultStore` also accepts an async engine for async decorated functions.
 
 <!-- skip -->
 ```python
@@ -172,7 +176,8 @@ with engine.begin() as conn:
 SQLite needs one extra setup step. Python's sqlite3 driver does not emit BEGIN, which
 breaks savepoints. Use SQLAlchemy's documented recipe: a `connect` event that sets
 `dbapi_connection.isolation_level = None`, and a `begin` event that runs
-`conn.exec_driver_sql("BEGIN")`.
+`conn.exec_driver_sql("BEGIN")`. With aiosqlite, register these events on
+`async_engine.sync_engine`.
 
 See [coordination API](../../api/coordination.md), [idempotency API](../../api/idempotency.md),
 and [fork behavior](../../project/migration-0.3.md#forked-workers).

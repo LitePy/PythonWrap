@@ -154,24 +154,34 @@ def test_sqlserver_errors_are_classified(mssql_engine):
             conn.exec_driver_sql(f"DROP TABLE {table}")
 
 
-@pytest.fixture(params=["postgres", "mssql"])
-def result_table(request: Any) -> Iterator[tuple[Any, str]]:
-    engine = request.getfixturevalue("pg_engine" if request.param == "postgres" else "mssql_engine")
+@pytest.fixture(
+    params=[
+        ("postgres", "hash"),
+        ("mssql", "hash"),
+        ("postgres", "sequential"),
+        ("mssql", "sequential"),
+    ]
+)
+def result_table(request: Any) -> Iterator[tuple[Any, str, str]]:
+    backend, layout = request.param
+    engine = request.getfixturevalue("pg_engine" if backend == "postgres" else "mssql_engine")
     table = f"pw_idem_{uuid.uuid4().hex[:8]}"
-    dialect = "postgresql" if request.param == "postgres" else "mssql"
+    dialect = "postgresql" if backend == "postgres" else "mssql"
     with engine.begin() as conn:
-        for statement in SqlResultStore.ddl(dialect, table):
+        for statement in SqlResultStore.ddl(dialect, table, layout=layout):
             conn.exec_driver_sql(statement)
         conn.exec_driver_sql(f"CREATE TABLE {table}_orders (id int)")
-    yield engine, table
+    yield engine, table, layout
     with engine.begin() as conn:
         conn.exec_driver_sql(f"DROP TABLE {table}")
         conn.exec_driver_sql(f"DROP TABLE {table}_orders")
 
 
 def test_sql_result_store_key_commits_with_the_write(result_table):
-    engine, table = result_table
-    store = SqlResultStore(engine, table)
+    engine, table, layout = result_table
+    store = SqlResultStore(
+        engine, table, clock="database" if layout == "sequential" else "application"
+    )
     store.set("plain", ({"n": 1},), 60)
     assert store.get("plain") == ({"n": 1},)
     current = {}

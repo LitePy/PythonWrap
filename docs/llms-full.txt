@@ -2116,9 +2116,12 @@ under it is rebuilt, and the binding is kept.
 If you only need the rebuild, call `without_retries(model)`. It returns the same model
 with `max_retries=0` and no python-wrap layers.
 
-Only `invoke`, `ainvoke`, `stream` and `astream` are guarded. Every other attribute,
-such as `batch` or `bind_tools`, belongs to the retry-free model and is not guarded.
-Use the guarded model for the calls that must be counted and retried.
+The guard is a LangChain Runnable. Use it in a pipe such as `prompt | guarded | parser`.
+`batch` and `abatch` run each input through the guard. Tool bindings, structured output,
+configuration bindings, and fallbacks retain the guard settings.
+
+Use `guard_embeddings(model, budget=budget, limiter=limiter)` for sync and async document
+and query embeddings. The guard charges estimated input tokens.
 
 ### Streams
 
@@ -2134,9 +2137,9 @@ for the stream rules, which are the same here.
 ### Observe without wrapping
 
 When the model cannot be wrapped, for example inside a chain you do not build, add
-`PythonWrapCallback` to the callbacks. It only observes: tokens, latency, model and
-errors go into the `genai.llm_call` event. It captures no content and never changes a
-call.
+`PythonWrapCallback` to the callbacks. Tokens, latency, model and errors go into the
+`genai.llm_call` event. Pass `budget=` or `limiter=` to account for observed usage.
+Callbacks skip accounting when the call already runs through the guard.
 
 <!-- skip -->
 ```python
@@ -4413,7 +4416,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   `timeout` is about to take over ``SIGALRM`` that something else already uses.
 - `python_wrap.SqlAppLock`: `SqlAppLock(engine: Any)`
   SQLAlchemy SQL Server session locks (pyodbc/pymssql); TTL is session lifetime.
-- `python_wrap.SqlResultStore`: `SqlResultStore(engine: Any, table: str = 'pw_idempotency', *, dumps: Callable[[Any], str] = dumps, loads: Callable[[str], Any] = loads)`
+- `python_wrap.SqlResultStore`: `SqlResultStore(engine: Any, table: str = 'pw_idempotency', *, clock: str = 'application', dumps: Callable[[Any], str] = dumps, loads: Callable[[str], Any] = loads)`
   Idempotency results in a table of the application's own database (SQLAlchemy).
 - `python_wrap.ThreadedStore`: `ThreadedStore(store: Any, *, executor: concurrent.futures.Executor | None = None)`
   Use a synchronous `CacheStore` from async code without blocking the event loop.
@@ -4633,15 +4636,17 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   What a `CacheGuard` has seen.
 - `python_wrap.adapters.GuardedAnthropic`: `GuardedAnthropic(client: Any, **options: Any)`
   The proxy `guard_anthropic` returns; see `GuardedClient` for the layers.
-- `python_wrap.adapters.GuardedChatModel`: `GuardedChatModel(model: Any, **options: Any)`
+- `python_wrap.adapters.GuardedChatModel`: `GuardedChatModel(model: Any, *, _shared: GuardedChatModel | None = None, **options: Any)`
   The wrapper `guard_chat_model` returns.
 - `python_wrap.adapters.GuardedClient`: `GuardedClient(client: Any, *, system: str, budget: Budget | None = None, limiter: TokenRateLimiter | None = None, policy: Callable[[Callable[..., Any]], Callable[..., Any]] | None = None, attempts: int = 4, retry: Mapping[str, Any] | None = None, owns_retries: bool = True, trace: bool | Mapping[str, Any] = False, cache_guard: CacheGuard | None = None, read_headers: bool = True, first_token: float | None = None, chunk_gap: float | None = None, total: float | None = None, is_async: bool | None = None, limiter_key: Callable[[Mapping[str, Any]], str] | None = None)`
   The proxy `guard_openai` and `guard_anthropic` return.
+- `python_wrap.adapters.GuardedEmbeddings`: `GuardedEmbeddings(model: Any, **options: Any)`
+  Apply retry, budget and token limits to a LangChain embeddings model.
 - `python_wrap.adapters.GuardedOpenAI`: `GuardedOpenAI(client: Any, **options: Any)`
   The proxy `guard_openai` returns; see `GuardedClient` for the layers.
 - `python_wrap.adapters.PromptCacheWarning`
   Prompt caching looks ineffective (`CacheGuard`).
-- `python_wrap.adapters.PythonWrapCallback`: `PythonWrapCallback(name: str = 'langchain')`
+- `python_wrap.adapters.PythonWrapCallback`: `PythonWrapCallback(name: str = 'langchain', *, budget: Budget | None = None, limiter: TokenRateLimiter | None = None)`
   A LangChain callback handler that observes calls and emits ``genai.llm_call``.
 - `python_wrap.adapters.ResumableStream`: `ResumableStream(factory: Callable[[], Any], *, max_attempts: int = 3, retry_if: Callable[[BaseException], bool] | None = None, delay: float = 0.5, max_delay: float = 8.0, first_token: float | None = None, chunk_gap: float | None = None, total: float | None = None, on_finish: _Finish | None = None, name: str = 'stream')`
   A streamed LLM response that reopens itself only while that is safe.
@@ -4653,6 +4658,8 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Wrap an Anthropic SDK client so every call is retried, budgeted and rate limited once.
 - `python_wrap.adapters.guard_chat_model`: `guard_chat_model(model: Any, *, budget: Budget | None = None, limiter: TokenRateLimiter | None = None, policy: Callable[[Callable[..., Any]], Callable[..., Any]] | None = None, attempts: int = 4, retry: Mapping[str, Any] | None = None, trace: bool | Mapping[str, Any] = False, first_token: float | None = None, chunk_gap: float | None = None, total: float | None = None) -> GuardedChatModel`
   Wrap a LangChain chat model so each call is retried, budgeted and limited once.
+- `python_wrap.adapters.guard_embeddings`: `guard_embeddings(model: Any, *, budget: Budget | None = None, limiter: TokenRateLimiter | None = None, policy: Callable[[Callable[..., Any]], Callable[..., Any]] | None = None, attempts: int = 4, retry: Mapping[str, Any] | None = None) -> GuardedEmbeddings`
+  Guard embedding calls and charge estimated input tokens.
 - `python_wrap.adapters.guard_openai`: `guard_openai(client: Any, *, budget: Budget | None = None, limiter: TokenRateLimiter | None = None, policy: Callable[[Callable[..., Any]], Callable[..., Any]] | None = None, attempts: int = 4, retry: Mapping[str, Any] | None = None, owns_retries: bool = True, trace: bool | Mapping[str, Any] = False, cache_guard: CacheGuard | None = None, read_headers: bool = True, first_token: float | None = None, chunk_gap: float | None = None, total: float | None = None, is_async: bool | None = None, limiter_key: Callable[[Mapping[str, Any]], str] | None = None) -> GuardedOpenAI`
   Wrap an OpenAI SDK client so every call is retried, budgeted and rate limited once.
 - `python_wrap.adapters.no_sdk_retries`: `no_sdk_retries(client: C) -> C`
