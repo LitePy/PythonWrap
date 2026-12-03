@@ -288,6 +288,8 @@ use `async with attempt` to await the budget, and inspect it with `await budget.
 Servers that answer 429 or 503 often say how long to wait. Pass `delay_from` a synchronous function that maps the exception or rejected result to a number of seconds, or to `None` to fall back to the normal backoff. A number is the wait for that attempt, not backoff: the hint is a lower bound, and up to 10% jitter is added so callers rejected together do not return at the same instant. A hint of zero waits 50 ms. Use `min_delay` to raise every hinted wait to a floor, and `hint_jitter=0` to get the exact hint. The wait is still capped by `max_delay` and `max_time`, after the jitter is applied.
 
 ```python
+from python_wrap import retry, retry_after_header
+
 @retry(delay_from=retry_after_header, hint_jitter=0.1, min_delay=0.05)
 def fetch(): ...
 ```
@@ -516,10 +518,14 @@ Sentry breadcrumbs so an error report shows what happened before the failure.
 
 Set `max_attempts`, `delay`, `backoff`, `max_delay`, `jitter`, `max_time`, `log_level` and `budget` once for the whole project with `python_wrap.config.configure(retry={...})`. See [Configuration](../configuration.md).
 
-To use the 0.5.0 timing defaults today:
+To try the 0.5.0 timing defaults in a scoped block:
 
 ```python
-configure(retry={"backoff": 2, "jitter": "equal", "max_delay": 30})
+from python_wrap.config import configured
+
+with configured(retry={"backoff": 2, "jitter": "equal", "max_delay": 30}):
+    # Decorate functions here to use these defaults.
+    ...
 ```
 
 Setting any of `delay`, `backoff` or `jitter` here also silences the default-change warning.

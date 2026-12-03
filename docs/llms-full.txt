@@ -3684,7 +3684,8 @@ from python_wrap import RetryBudget, policy, retry, timeout
 
 stack = policy(
     name="catalog",
-    retry=retry(max_attempts=3, on=ConnectionError, budget=RetryBudget()),
+    retry=retry(max_attempts=3, delay=0.1, backoff=2, jitter="equal",
+                on=ConnectionError, budget=RetryBudget()),
     timeout=timeout(2),
 )
 report = stack.explain()
