@@ -62,6 +62,14 @@ def without_retries(model: Any) -> Any:
     if getattr(model, "max_retries", 0) == 0:
         return model
     fields = {name: getattr(model, name) for name in getattr(model, "model_fields_set", ())}
+    # Some provider validators add their SDK clients to model_fields_set. Reusing those
+    # clients would keep the old retry settings. Keep the underlying HTTP transports.
+    if any(
+        cls.__module__.split(".")[0] in {"langchain_openai", "langchain_anthropic"}
+        for cls in type(model).__mro__
+    ):
+        for name in ("client", "async_client", "root_client", "root_async_client"):
+            fields.pop(name, None)
     try:
         return type(model)(**{**fields, "max_retries": 0})
     except Exception as exc:

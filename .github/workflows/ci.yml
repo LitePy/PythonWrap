@@ -13,7 +13,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'fix/**']
+    branches: [main, 'fix/**', 'release/**']
   pull_request:
   workflow_dispatch:
 
@@ -279,6 +279,20 @@ jobs:
       - name: Prefork workers keep a policy watch alive after os.fork
         run: uv run --frozen python scripts/prefork_check.py
 
+      - name: LangChain provider contracts
+        if: matrix.versions.name == 'latest'
+        run: >-
+          uv run --frozen --with langchain-openai --with langchain-anthropic
+          pytest tests/test_langchain_adapter.py tests/test_langchain_providers.py
+
+      - name: LangChain minimum core contracts
+        if: matrix.versions.name == 'oldest'
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        run: >-
+          uv run --frozen --no-default-groups --group core-test --with 'langchain-core==0.3.0'
+          pytest tests/test_langchain_adapter.py
+
   sql-backends:
     # PgAdvisoryLock, SqlAppLock and the transient-error predicates against real servers.
     name: PostgreSQL and SQL Server backends
@@ -321,7 +335,7 @@ jobs:
           exit 1
       - name: Live SQL backend tests
         run: >-
-          uv run --frozen --with 'sqlalchemy>=2' --with 'psycopg[binary]>=3.1'
+          uv run --frozen --with 'sqlalchemy[asyncio]>=2' --with aiosqlite --with 'psycopg[binary]>=3.1'
           --with 'pymssql>=2.3' pytest tests/test_sql_backends_live.py tests/test_transient_predicates.py
           tests/test_sql_result_store.py
       - name: Install the Microsoft ODBC driver for SQL Server

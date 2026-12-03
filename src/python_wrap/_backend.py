@@ -10,6 +10,7 @@ reports ``degraded`` through `python_wrap.health.health` while a fallback is act
 from __future__ import annotations
 
 import time
+import warnings
 from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 
@@ -48,8 +49,6 @@ def resolve_mode(on_backend_error: str | None, fail_open: Any, owner: str, defau
     Call it directly from the constructor so the warning points at the caller.
     """
     if fail_open is not _NOT_GIVEN:
-        import warnings
-
         warnings.warn(
             f"{owner}(fail_open=) is deprecated and is removed in 0.6.0; "
             "pass on_backend_error='allow' or on_backend_error='raise' instead",
@@ -81,6 +80,13 @@ class BackendMonitor:
             raise ValueError(f"on_backend_error must be one of {BACKEND_ERROR_MODES}")
         if retry_backend_after < 0:
             raise ValueError("retry_backend_after must be >= 0")
+        if on_backend_error is None and _project_default is None:
+            warnings.warn(
+                "the shared backend error default changes from 'raise' to 'local' in 0.5.0; "
+                "pass on_backend_error= or configure(backend_errors=...) to pick a mode",
+                FutureWarning,
+                stacklevel=1,
+            )
         self.kind, self.name = kind, name
         self._mode = on_backend_error
         self.retry_backend_after = retry_backend_after

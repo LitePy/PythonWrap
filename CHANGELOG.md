@@ -10,8 +10,19 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 ## [Unreleased]
 
+### Security
+
+- Shared SQLite token windows now sample time after taking the writer lock and keep stored
+  timestamps from moving backward, preventing delayed transactions or clock rollback from
+  granting extra refill. Tagged cache invalidation now weakly tracks Redis clients (or their
+  cache stores when a client cannot be weakly referenced), so abandoned closed clients do not
+  stay alive and disrupt later invalidations. A synchronous shutdown callback that times out
+  exhausts the remaining finite drain budget before another callback can start.
+
 ### Added
 
+- `python_wrap._runtime.cache_key_of(value)` exposes stable key encoding for application checks.
+- The key encoder accepts subclasses of builtin types, named tuples and `__cache_key__()`.
 - Shared bulkheads can opt into brief lease reuse with `slot_idle=`.
 
 - LangChain guards compose as runnables, preserve guards on bindings, and cover embeddings.
@@ -31,6 +42,12 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 - HTTP policies cap cached host state with `max_hosts` (default 1000), accept
   limiter and bulkhead mappings, and share 429 pauses through Redis.
 
+### Deprecated
+
+- Implicit shared backend error handling warns that the default switches from `"raise"`
+  to `"local"` in 0.5.0. Set `on_backend_error=` or `configure(backend_errors=...)`
+  to pin the desired mode. The 0.4.x behavior stays the same.
+
 ### Fixed
 
 - Celery deliveries waiting on an idempotency lease preserve the task retry counter.
@@ -39,20 +56,8 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
   a tag key cannot revive an old entry.
 - HTTP policies honor a host's 429 pause without requiring a configured limiter.
 - Failed transactional idempotent calls remove their own unfinished claim.
-- LangChain transport models with `max_retries=None` are rebuilt with retries disabled.
-
-## [0.4.1] - unreleased
-
-### Security
-
-- Shared SQLite token windows now sample time after taking the writer lock and keep stored
-  timestamps from moving backward, preventing delayed transactions or clock rollback from
-  granting extra refill. Tagged cache invalidation now weakly tracks Redis clients (or their
-  cache stores when a client cannot be weakly referenced), so abandoned closed clients do not
-  stay alive and disrupt later invalidations. A synchronous shutdown callback that times out
-  exhausts the remaining finite drain budget before another callback can start.
-
-### Fixed
+- Rebuilding LangChain provider models drops the original SDK clients so their retries
+  are disabled while preserving the API settings and HTTP transports.
 
 - LLM retry ownership is now limited to the task or thread that established it. A copied
   context in a new execution owner no longer suppresses that owner's retries, and stored
@@ -62,11 +67,6 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 - `-0.0` and `0.0` now produce the same cache key. This changes the key of `-0.0` arguments only.
 - Half-open circuit rejections carry a positive `retry_after` (local: `min(max(recovery_timeout, 0.05), 1.0)`; shared: time to the trial deadline, at least 50 ms).
 - Every hinted wait (`Retry-After`, breaker hints, retry countdowns) gets up to 10% jitter on top and a 50 ms floor when the hint is 0. Exact hinted waits in tests change accordingly.
-
-### Added
-
-- `python_wrap._runtime.cache_key_of(value)` public helper.
-- The key encoder accepts subclasses of `str`, `int`, `float`, `bytes`, `tuple`, `list`, `dict` and `set`; named tuples (class-tagged); and an application hook `__cache_key__()`.
 
 ## [0.4.0] - 2026-11-26
 

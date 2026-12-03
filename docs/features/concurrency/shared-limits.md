@@ -168,9 +168,12 @@ Every shared backend takes the same option, `on_backend_error`:
 
 | Value | Effect |
 |---|---|
-| `"raise"` (default) | The store error propagates. |
+| `"raise"` (0.4.x default) | The store error propagates. |
 | `"local"` | Use this process's own breaker, window, quota or bulkhead cap until the store answers. |
 | `"allow"` | Admit the call and skip accounting. |
+
+The shared backend default changes from `"raise"` to `"local"` in 0.5.0. Set the mode
+explicitly on the backend or in `configure(backend_errors=...)` to pin it across releases.
 
 Caches take `on_backend_error` too: `"allow"` (a miss, writes dropped) is their default, and
 `"local"` behaves like `"allow"`. Token windows default to `"local"`. Leases

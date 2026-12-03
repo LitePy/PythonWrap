@@ -36,7 +36,8 @@ def test_local_fallback_emits_one_event_and_degrades_health() -> None:
 
 
 def test_raise_is_the_default_and_configure_changes_it() -> None:
-    breaker = CircuitBreaker(name="g1-raise", backend=RedisBreakerState(Dead()))
+    with pytest.warns(FutureWarning, match="from 'raise' to 'local' in 0.5.0"):
+        breaker = CircuitBreaker(name="g1-raise", backend=RedisBreakerState(Dead()))
     with pytest.raises(ConnectionError):
         breaker.call(lambda: 1)
     with configured(backend_errors="allow"):
