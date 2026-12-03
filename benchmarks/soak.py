@@ -7,15 +7,15 @@ retries per call, latency percentiles, peak memory and thread count. Use it to
 
 * check a policy before a production pilot (are retries capped during an outage? does
   the breaker open and recover?), and
-* catch leaks: run it for minutes with ``--duration`` and compare ``rss_growth_kb``.
+* catch leaks: run it for minutes with ``--duration`` and compare ``traced_memory_growth_kb``.
 
     python benchmarks/soak.py                       # 20 s, 16 threads
     python benchmarks/soak.py --duration 600 --threads 64 --json > soak.json
     python benchmarks/soak.py --processes 4 --redis-url redis://localhost:6379/0
 
 With ``--processes N --redis-url URL`` every process shares one Redis circuit breaker and
-one Redis rate limiter (``--limit`` calls per second across all processes) and the report
-adds up the processes. That mode needs the ``redis`` package.
+one Redis rate limiter and retry budget. Pass ``--bulkhead N`` to share concurrency
+slots and check for retained slots after shutdown. That mode needs the ``redis`` package.
 
 Standard library only. Real time is used (not ``fake_clock``): this is a soak, not a test.
 """
@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 import tracemalloc
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +39,7 @@ except ImportError:  # running from a checkout without installing
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from python_wrap import CircuitBreaker, CircuitOpenError, RetryBudget, policy, retry, timeout
-from python_wrap.errors import RateLimitExceeded
+from python_wrap.errors import BulkheadFull, RateLimitExceeded, TimeoutExpired
 from python_wrap.retry import attempt_history
 
 
@@ -85,6 +86,7 @@ def run(
     redis_url: str | None = None,
     limit: int = 1000,
     run_id: str = "local",
+    bulkhead: int | None = None,
 ) -> dict[str, Any]:
     dependency = FlakyDependency(period, seed)
     budget = RetryBudget(ratio=0.2, min_per_second=5)
@@ -93,14 +95,26 @@ def run(
     if redis_url is not None:
         import redis
 
+        from python_wrap import Bulkhead, RedisSemaphore
         from python_wrap.concurrency import RateLimiter
         from python_wrap.quotas import RedisWindow
-        from python_wrap.shared import RedisBreakerState
+        from python_wrap.shared import RedisBreakerState, RedisRetryBudget
 
         client = redis.Redis.from_url(redis_url)
         backend = RedisBreakerState(client, prefix=f"python-wrap:soak:{run_id}:")
         window = RedisWindow(client, f"python-wrap:soak:{run_id}:limit", calls=limit, period=1)
         layers["limiter"] = RateLimiter(calls=limit, period=1, backend=window)
+        budget = RetryBudget(
+            ratio=0.2, min_per_second=5, backend=RedisRetryBudget(client, f"soak:{run_id}")
+        )
+        if bulkhead is not None:
+            layers["bulkhead"] = Bulkhead(
+                bulkhead,
+                name=f"soak:{run_id}",
+                backend=RedisSemaphore(client),
+                timeout=0.05,
+                ttl=10,
+            )
     breaker = CircuitBreaker(
         failure_threshold=10, recovery_timeout=1.0, name="soak", backend=backend
     )
@@ -112,7 +126,16 @@ def run(
         **layers,
     )(dependency)
 
-    stats = {"calls": 0, "ok": 0, "gave_up": 0, "rejected": 0, "limited": 0, "attempts": 0}
+    stats = {
+        "calls": 0,
+        "ok": 0,
+        "gave_up": 0,
+        "rejected": 0,
+        "limited": 0,
+        "bulkhead_rejected": 0,
+        "timed_out": 0,
+        "attempts": 0,
+    }
     latencies: list[float] = []
     lock = threading.Lock()
     stop = time.monotonic() + duration
@@ -127,6 +150,10 @@ def run(
                 outcome, attempts = "rejected", 0
             except RateLimitExceeded:
                 outcome, attempts = "limited", 0
+            except BulkheadFull:
+                outcome, attempts = "bulkhead_rejected", 0
+            except TimeoutExpired:
+                outcome, attempts = "timed_out", 0
             except ConnectionError as exc:
                 outcome, attempts = "gave_up", len(attempt_history(exc)) or 1
             elapsed = time.perf_counter() - began
@@ -136,16 +163,15 @@ def run(
                 stats["attempts"] += attempts
                 if len(latencies) < 200_000:
                     latencies.append(elapsed)
-            if outcome in ("rejected", "limited"):
+            if outcome in ("rejected", "limited", "bulkhead_rejected"):
                 time.sleep(0.005)
 
     tracemalloc.start()
     baseline = tracemalloc.get_traced_memory()[0]
-    pool = [threading.Thread(target=worker, daemon=True) for _ in range(threads)]
-    for thread in pool:
-        thread.start()
-    for thread in pool:
-        thread.join()
+    with ThreadPoolExecutor(max_workers=threads) as pool:
+        jobs = [pool.submit(worker) for _ in range(threads)]
+        for job in jobs:
+            job.result()
     current, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
     calls = max(stats["calls"], 1)
@@ -192,11 +218,31 @@ def run_processes(processes: int, redis_url: str, limit: int, **options: Any) ->
         reports = pool.map(_run_one, jobs)
     total = {
         key: sum(r[key] for r in reports)
-        for key in ("calls", "ok", "gave_up", "rejected", "limited", "attempts", "dependency_calls")
+        for key in (
+            "calls",
+            "ok",
+            "gave_up",
+            "rejected",
+            "limited",
+            "bulkhead_rejected",
+            "timed_out",
+            "attempts",
+            "dependency_calls",
+        )
     }
+    slots_held = False
+    if options.get("bulkhead") is not None:
+        import redis
+
+        from python_wrap import RedisSemaphore
+
+        with redis.Redis.from_url(redis_url) as client:
+            slots_held = RedisSemaphore(client).held(f"soak:{run_id}")
     calls = max(total["calls"], 1)
     return {
         "processes": processes,
+        "duration_s": options["duration"],
+        "bulkhead_slots_held_after": slots_held,
         **total,
         "amplification": round(total["dependency_calls"] / calls, 3),
         "admitted_per_second": round((calls - total["limited"]) / options["duration"], 1),
@@ -215,18 +261,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--json", action="store_true", help="print only the JSON report")
     parser.add_argument("--processes", type=int, default=1, help="processes (needs --redis-url)")
-    parser.add_argument("--redis-url", default=None, help="share breaker and limiter in Redis")
+    parser.add_argument(
+        "--redis-url", default=None, help="share breaker, limiter, and retry budget in Redis"
+    )
     parser.add_argument("--limit", type=int, default=1000, help="shared calls per second")
+    parser.add_argument("--bulkhead", type=int, default=None, help="shared concurrency slots")
     args = parser.parse_args(argv)
+    if args.bulkhead is not None and (
+        args.bulkhead < 1 or not args.redis_url or args.processes < 2
+    ):
+        parser.error("--bulkhead needs a positive slot count, --redis-url, and --processes >= 2")
     if args.processes > 1:
         if not args.redis_url:
             parser.error("--processes needs --redis-url")
         report = run_processes(
             args.processes, args.redis_url, args.limit,
             duration=args.duration, threads=args.threads, period=args.period, seed=args.seed,
+            bulkhead=args.bulkhead,
         )  # fmt: skip
         print(json.dumps(report, indent=2, default=str))
-        return 0 if report["amplification"] <= 2.0 else 1
+        return (
+            0 if report["amplification"] <= 2.0 and not report["bulkhead_slots_held_after"] else 1
+        )
     report = run(args.duration, args.threads, args.period, args.seed, args.redis_url, args.limit)
     if not args.json:
         print(f"soak: {args.duration:g}s, {args.threads} threads, phase {args.period:g}s")

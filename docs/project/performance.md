@@ -94,6 +94,10 @@ bulkhead pays two lease round trips plus starting its lease-renewal thread on ev
 call; prefer it for calls that take far longer than that. Measure where your service
 runs: these numbers are mostly the network round trip.
 
+For a one-hour run with the shared retry budget and bulkhead enabled, use
+`python benchmarks/soak.py --processes 2 --threads 8 --duration 3600 --limit 100 --bulkhead 4 --redis-url ...`.
+The JSON report includes the call outcomes and a check for slots left held after the run.
+
 A 60-second soak with 4 processes x 8 threads sharing one Redis breaker and a
 2,000 calls/s limiter (`python benchmarks/soak.py --processes 4 --threads 8 --duration 60
 --limit 2000 --redis-url ...`) admitted 1,996 calls/s across all processes, sent 0.36
