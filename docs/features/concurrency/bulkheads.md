@@ -29,6 +29,14 @@ asyncio.run(main())
 - For "at most N of these at once" with no queue limit, use [`limit_concurrency`](#limit_concurrency).
 - To limit calls per time window instead, use [Rate limits](rate-limits.md). To bound a batch of awaitables you are starting yourself, use [`gather_limit` or `map_async`](async-helpers.md).
 
+
+### Reuse shared slots
+
+Use `Bulkhead(8, name="vendor", backend=semaphore, slot_idle=1)` to let the
+same process reuse a released slot for up to one second. The backend still counts
+that slot during the idle interval, so another process may wait longer. The default
+`slot_idle=0` releases each slot immediately.
+
 ## Bulkhead
 
 | Argument | Meaning |

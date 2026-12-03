@@ -168,6 +168,7 @@ def _redis_cases(url: str) -> list[Case]:
     rows = [
         ("circuit_breaker", _shared_breaker),
         ("Bulkhead(8)", _shared_bulkhead),
+        ("Bulkhead(8, slot_idle=1)", functools.partial(_shared_bulkhead, slot_idle=1)),
         ("rate_limit", _shared_window),
         ("retry_budget", _shared_budget),
     ]
@@ -184,9 +185,9 @@ def _shared_breaker(client: Any) -> Callable[[Any], Any]:
     return CircuitBreaker(name="bench", backend=kind(client), logger=LOG)
 
 
-def _shared_bulkhead(client: Any) -> Callable[[Any], Any]:
+def _shared_bulkhead(client: Any, *, slot_idle: float = 0) -> Callable[[Any], Any]:
     kind = AsyncRedisSemaphore if _is_async(client) else RedisSemaphore
-    return Bulkhead(8, name="bench", backend=kind(client))
+    return Bulkhead(8, name="bench", backend=kind(client), slot_idle=slot_idle)
 
 
 def _shared_window(client: Any) -> Callable[[Any], Any]:

@@ -4288,7 +4288,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Pending includes records currently being written; failures are counted separately.
 - `python_wrap.Buffered`: `Buffered(func: Callable[[list[Any]], Any], *, max_size: int = 200, flush_interval: float = 1, max_queue: int = 10000, on_full: str = 'drop', drain_on_exit: float = 3, on_error: str = 'continue', logger: Any = None, journal: BufferJournal | None = None)`
   A synchronous batch callable with submit/flush/close/disable/stats controls.
-- `python_wrap.Bulkhead`: `Bulkhead(max_concurrent: int, *, max_waiting: int | None = None, timeout: float | None = None, name: str | None = None, backend: Any = None, ttl: float = 60, on_backend_error: str | None = None, retry_backend_after: float = 1.0)`
+- `python_wrap.Bulkhead`: `Bulkhead(max_concurrent: int, *, max_waiting: int | None = None, timeout: float | None = None, name: str | None = None, backend: Any = None, ttl: float = 60, slot_idle: float = 0, on_backend_error: str | None = None, retry_backend_after: float = 1.0)`
   Allow at most `max_concurrent` calls at once; reject when too many are waiting.
 - `python_wrap.BulkheadFull`: `BulkheadFull(message: str, *, name: str | None, max_concurrent: int)`
   A bulkhead is at capacity: its wait queue is full, or waiting for a slot timed out.
@@ -5210,7 +5210,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   A `RetryBudget` backend that counts requests and retries in Redis.
 - `python_wrap.shared.SharedBackends`: `SharedBackends(client: Any = None, breaker_state: Any = None, window: Any = None, semaphore: Any = None, budget: Any = None)`
   The shared stores a preset or policy uses, built from one Redis client.
-- `python_wrap.shared.SharedBulkhead`: `SharedBulkhead(max_concurrent: int, *, backend: Any, name: str, max_waiting: int | None = None, timeout: float | None = None, ttl: float = 60, on_backend_error: str | None = None, retry_backend_after: float = 1.0)`
+- `python_wrap.shared.SharedBulkhead`: `SharedBulkhead(max_concurrent: int, *, backend: Any, name: str, max_waiting: int | None = None, timeout: float | None = None, ttl: float = 60, slot_idle: float = 0, on_backend_error: str | None = None, retry_backend_after: float = 1.0)`
   Renewable lease-backed concurrency cap; max_waiting is a per-process queue bound.
 - `python_wrap.slow`
   Slow-call detection for synchronous and asynchronous functions.

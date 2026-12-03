@@ -433,3 +433,46 @@ def test_limit_concurrency_under_classmethod() -> None:
     assert Pool.make(2) == (Pool, 2)
     assert Pool().make(3) == (Pool, 3)
     assert Pool.make.bulkhead.max_concurrent == 1
+
+
+def test_shared_slot_idle_reuses_then_releases() -> None:
+    from python_wrap.coordination import LocalLease
+
+    class CountedLease(LocalLease):
+        acquisitions = 0
+        released = threading.Event()
+
+        def acquire(self, key: str, token: str, ttl: float, limit: int = 1) -> bool:
+            self.acquisitions += 1
+            return super().acquire(key, token, ttl, limit)
+
+        def release(self, key: str, token: str) -> bool:
+            released = super().release(key, token)
+            self.released.set()
+            return released
+
+    backend = CountedLease()
+    bulkhead = Bulkhead(1, backend=backend, name="idle-sync", slot_idle=0.1)
+    for _ in range(10):
+        with bulkhead:
+            assert bulkhead.active == 1
+    assert backend.acquisitions == 1
+    assert backend.released.wait(2)
+    assert not backend.held("idle-sync")
+
+
+@pytest.mark.asyncio
+async def test_async_shared_slot_idle_reuses_then_releases() -> None:
+    from python_wrap.coordination import LocalLease
+
+    backend = LocalLease()
+    bulkhead = Bulkhead(1, backend=backend, name="idle-async", slot_idle=0.1)
+    async with bulkhead:
+        assert backend.held("idle-async")
+    async with bulkhead:
+        assert backend.held("idle-async")
+    for _ in range(100):
+        if not backend.held("idle-async"):
+            break
+        await asyncio.sleep(0.01)
+    assert not backend.held("idle-async")

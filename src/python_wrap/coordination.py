@@ -413,6 +413,7 @@ class _Renewer:
     def __init__(self) -> None:
         self._lock = _fork.ForkSafeLock()
         self._heap: list[tuple[float, int, Lease]] = []
+        self._callbacks: list[tuple[float, int, Callable[[], None]]] = []
         self._seq = 0
         self._dead = 0
         self._thread: threading.Thread | None = None
@@ -421,6 +422,7 @@ class _Renewer:
     def _reset_after_fork(self) -> None:
         self._lock = _fork.ForkSafeLock()
         self._heap = []
+        self._callbacks = []
         self._seq = self._dead = 0
         self._thread = None
         self._wake = threading.Event()
@@ -465,10 +467,26 @@ class _Renewer:
                     heapq.heapify(live)
                     self._heap, self._dead = live, 0
 
-    def _next(self) -> tuple[Lease | None, float]:
+    def at(self, deadline: float, callback: Callable[[], None]) -> None:
+        """Run a lease cleanup on the existing renewal thread."""
+        with self._lock:
+            self._seq += 1
+            heapq.heappush(self._callbacks, (deadline, self._seq, callback))
+            self._wake.set()
+
+    def _next(self) -> tuple[Lease | Callable[[], None] | None, float]:
         """Pop the next due live lease, or return the seconds to wait for one."""
         with self._lock:
-            while self._heap:
+            while self._heap or self._callbacks:
+                if self._callbacks and (
+                    not self._heap or self._callbacks[0][:2] < self._heap[0][:2]
+                ):
+                    due, _, callback = self._callbacks[0]
+                    left = due - _core.monotonic()
+                    if left > 0:
+                        return None, left
+                    heapq.heappop(self._callbacks)
+                    return callback, 0.0
                 due, _, lease = self._heap[0]
                 if lease._renew_done:
                     heapq.heappop(self._heap)
@@ -485,10 +503,16 @@ class _Renewer:
 
     def _run(self) -> None:
         while True:
+            self._wake.clear()
             lease, wait = self._next()
             if lease is None:
                 self._wake.wait(wait)
-                self._wake.clear()
+                continue
+            if not isinstance(lease, Lease):
+                try:
+                    lease()
+                except BaseException:
+                    logging.getLogger("python_wrap").exception("lease cleanup failed")
                 continue
             # Renewal runs outside the heap lock: a slow store call must not block add/discard.
             try:
@@ -628,7 +652,11 @@ class Lease:
 
     async def _try_async(self) -> bool:
         try:
-            return bool(await self.backend.acquire(self.key, self.token, self.ttl, self.limit))
+            started = _core.monotonic()
+            acquired = bool(await self.backend.acquire(self.key, self.token, self.ttl, self.limit))
+            if acquired:
+                self._deadline = started + self.ttl
+            return acquired
         except BaseException:
             try:
                 await self.backend.release(self.key, self.token)
@@ -638,7 +666,12 @@ class Lease:
 
     async def _renew_async(self) -> None:
         try:
-            self.lost = self.lost or not await self.backend.renew(self.key, self.token, self.ttl)
+            started = _core.monotonic()
+            self.lost = self.lost or started > self._deadline
+            if not self.lost:
+                self.lost = not await self.backend.renew(self.key, self.token, self.ttl)
+                if not self.lost:
+                    self._deadline = started + self.ttl
         except Exception:
             self.lost = True
 

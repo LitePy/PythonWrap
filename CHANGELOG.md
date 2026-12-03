@@ -12,6 +12,8 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 ### Added
 
+- Shared bulkheads can opt into brief lease reuse with `slot_idle=`.
+
 - LangChain guards compose as runnables, preserve guards on bindings, and cover embeddings.
 
 - SQL idempotency supports async connections, database-clock expiration, and sequential DDL.

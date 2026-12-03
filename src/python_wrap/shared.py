@@ -17,7 +17,7 @@ from python_wrap import _core, _fork
 from python_wrap._backend import BackendMonitor
 from python_wrap._runtime import name_digest, seconds
 from python_wrap._scripts import Script
-from python_wrap.coordination import AlreadyRunning, Lease
+from python_wrap.coordination import _RENEWER, AlreadyRunning, Lease
 from python_wrap.errors import BulkheadFull
 
 __all__ = [
@@ -590,6 +590,7 @@ class SharedBulkhead:
         max_waiting: int | None = None,
         timeout: float | None = None,
         ttl: float = 60,
+        slot_idle: float = 0,
         on_backend_error: str | None = None,
         retry_backend_after: float = 1.0,
     ) -> None:
@@ -609,6 +610,9 @@ class SharedBulkhead:
         self.max_waiting = max_waiting
         self.timeout = None if timeout is None else seconds(timeout, positive=False)
         self.ttl = seconds(ttl)
+        self.slot_idle = seconds(slot_idle, positive=False)
+        self._idle: dict[Lease, tuple[asyncio.AbstractEventLoop | None, float]] = {}
+        self._idle_scheduled: set[Lease] = set()
         self._monitor = BackendMonitor("bulkhead", name, on_backend_error, retry_backend_after)
         acquire = getattr(backend, "acquire", None)
         self._async = acquire is not None and _core.is_async(acquire)
@@ -622,6 +626,8 @@ class SharedBulkhead:
     def _reset_after_fork(self) -> None:
         self._waiting = self._active = 0
         self._stack.set(())
+        self._idle.clear()
+        self._idle_scheduled.clear()
 
     @property
     def waiting(self) -> int:
@@ -666,11 +672,79 @@ class SharedBulkhead:
         with self._lock:
             self._active += 1
 
+    def _take_idle(self, loop: asyncio.AbstractEventLoop | None) -> Lease | None:
+        if not self.slot_idle:
+            return None
+        now = _core.monotonic()
+        with self._lock:
+            closed = [
+                lease
+                for lease, (owner_loop, _) in self._idle.items()
+                if owner_loop is not None and owner_loop.is_closed()
+            ]
+            for lease in closed:
+                del self._idle[lease]
+                self._idle_scheduled.discard(lease)
+            for lease, (owner_loop, deadline) in self._idle.items():
+                if owner_loop is loop and now < min(deadline, lease._deadline) and not lease.lost:
+                    del self._idle[lease]
+                    return lease
+        return None
+
+    def _return_idle(self, lease: Lease, loop: asyncio.AbstractEventLoop | None) -> bool:
+        if not self.slot_idle or lease.lost:
+            return False
+        deadline = _core.monotonic() + self.slot_idle
+        with self._lock:
+            self._idle[lease] = (loop, deadline)
+            if lease in self._idle_scheduled:
+                return True
+            self._idle_scheduled.add(lease)
+        self._schedule_idle(lease, loop, deadline)
+        return True
+
+    def _schedule_idle(
+        self, lease: Lease, loop: asyncio.AbstractEventLoop | None, deadline: float
+    ) -> None:
+        def expire() -> None:
+            with self._lock:
+                idle = self._idle.get(lease)
+                if idle is None:
+                    self._idle_scheduled.discard(lease)
+                    return
+                _, due = idle
+                if due <= _core.monotonic():
+                    del self._idle[lease]
+                    self._idle_scheduled.discard(lease)
+                else:
+                    self._schedule_idle(lease, loop, due)
+                    return
+            if loop is None:
+                try:
+                    lease.__exit__(None, None, None)
+                except Exception as error:
+                    self._monitor.failed(error, "release")
+            else:
+                loop.create_task(self._expire_async(lease))
+
+        if loop is None:
+            _RENEWER.at(deadline, expire)
+        else:
+            loop.call_later(max(deadline - _core.monotonic(), 0.0), expire)
+
+    async def _expire_async(self, lease: Lease) -> None:
+        try:
+            await lease.__aexit__(None, None, None)
+        except Exception as error:
+            self._monitor.failed(error, "release")
+
     def acquire(self) -> None:
         if self._async:
             raise TypeError(
                 "this bulkhead's backend is async; it protects async def functions only"
             )
+        if (idle := self._take_idle(None)) is not None:
+            return self._admitted(idle, threading.get_ident())
         if self._monitor._skipping():
             return self._local_admit(threading.get_ident())
         lease = self._lease()
@@ -708,7 +782,7 @@ class SharedBulkhead:
             raise RuntimeError("shared bulkhead must be released in its acquiring thread")
         self._stack.set(stack[:-1])
         try:
-            if lease is not None:
+            if lease is not None and not self._return_idle(lease, None):
                 try:
                     lease.__exit__(typ, exc, tb)
                 except Exception as error:
@@ -720,6 +794,8 @@ class SharedBulkhead:
                 self._active -= 1
 
     async def acquire_async(self) -> None:
+        if (idle := self._take_idle(asyncio.get_running_loop())) is not None:
+            return self._admitted(idle, asyncio.current_task())
         if self._monitor._skipping():
             return self._local_admit(asyncio.current_task())
         lease = self._lease()
@@ -757,7 +833,7 @@ class SharedBulkhead:
             raise RuntimeError("shared bulkhead must be released in its acquiring task")
         self._stack.set(stack[:-1])
         try:
-            if lease is not None:
+            if lease is not None and not self._return_idle(lease, asyncio.get_running_loop()):
                 try:
                     await lease.__aexit__(typ, exc, tb)
                 except Exception as error:
