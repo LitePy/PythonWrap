@@ -2,7 +2,7 @@
 
 Runs an embedded worker thread (``celery.contrib.testing.worker.start_worker``, solo pool)
 against an in-memory broker and result backend, so headers travel through the real
-message path. Skipped when Celery is not installed (CI installs it in the framework job).
+message path. With PW_CELERY_REDIS_URL set, also checks redelivery after a prefork crash.
 """
 
 from __future__ import annotations
@@ -120,8 +120,6 @@ def test_explicit_header_is_not_overwritten(app):
 
 
 def test_task_delivered_twice_runs_once_with_delivery_scope(app):
-    # The killed-worker redelivery is not reproducible in-process, so this checks the part
-    # that is: two messages carrying one task id run the body once under scope="delivery".
     from python_wrap.celery import idempotent_task
 
     runs: list[int] = []
@@ -173,3 +171,100 @@ def test_waiting_delivery_preserves_task_retry_allowance(app):
     finally:
         task_retry.disconnect(on_retry)
     assert attempts == [0, 1]
+
+
+def _crash_worker_app(url, namespace):
+    import json
+    import os
+
+    import redis
+
+    from python_wrap import RedisStore
+    from python_wrap.celery import idempotent_task
+
+    client = redis.Redis.from_url(url)
+    attempts = f"{namespace}:attempts"
+    worker_app = celery.Celery(namespace, broker=url, backend=url)
+    worker_app.conf.update(
+        task_default_queue=namespace,
+        worker_hijack_root_logger=False,
+        worker_lost_wait=0.5,
+    )
+
+    @worker_app.task(
+        name=f"{namespace}.work",
+        bind=True,
+        shared=False,
+        acks_late=True,
+        reject_on_worker_lost=True,
+    )
+    @idempotent_task(
+        scope="delivery",
+        store=RedisStore(
+            client,
+            f"{namespace}:results:",
+            dumps=json.dumps,
+            loads=json.loads,
+            on_backend_error="raise",
+        ),
+        lease_ttl=2,
+        requeue_delay=0.2,
+        requeue_limit=20,
+    )
+    def work(self):
+        if client.incr(attempts) == 1:
+            os._exit(17)
+        return {"attempts": int(client.get(attempts)), "retries": self.request.retries}
+
+    return worker_app, client
+
+
+def test_worker_loss_redelivers_after_lease_expiration(tmp_path):
+    import os
+    import subprocess
+    import sys
+    import uuid
+    from pathlib import Path
+
+    url = os.environ.get("PW_CELERY_REDIS_URL")
+    if not url:
+        pytest.skip("set PW_CELERY_REDIS_URL to exercise Redis broker redelivery")
+    pytest.importorskip("redis")
+    namespace = f"pw-test:{uuid.uuid4().hex}"
+    app, client = _crash_worker_app(url, namespace)
+    log = tmp_path / "worker.log"
+    with log.open("w") as output:
+        worker = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import os, sys, billiard; billiard.set_start_method('fork', force=True); "
+                    "from test_celery_real_worker import _crash_worker_app; "
+                    "app, _ = _crash_worker_app(os.environ['PW_CELERY_REDIS_URL'], sys.argv[1]); "
+                    "app.worker_main(['worker', '--pool=prefork', '--concurrency=1', "
+                    "'--without-gossip', '--without-mingle', '--without-heartbeat'])"
+                ),
+                namespace,
+            ],
+            cwd=Path(__file__).parent,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            result = app.tasks[f"{namespace}.work"].delay()
+            assert result.get(timeout=40) == {"attempts": 2, "retries": 0}
+        except Exception as exc:
+            pytest.fail(f"{exc!r}\n{log.read_text()}")
+        finally:
+            worker.terminate()
+            try:
+                worker.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                worker.kill()
+                worker.wait()
+            keys = list(client.scan_iter(match=f"{namespace}:*"))
+            if keys:
+                client.delete(*keys)
+            app.close()
+            client.close()

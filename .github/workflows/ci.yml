@@ -240,6 +240,14 @@ jobs:
     # works on one end of the range shows up here.
     name: Frameworks (${{ matrix.versions.name }})
     runs-on: ubuntu-latest
+    env:
+      PW_CELERY_REDIS_URL: redis://127.0.0.1:6379/0
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
     strategy:
       fail-fast: false
       matrix:
@@ -264,7 +272,7 @@ jobs:
       - run: uv sync --group dev --frozen
       - name: Exercise real framework request/task lifecycles and HTTP clients
         run: >-
-          uv run --frozen ${{ matrix.versions.pins }}
+          uv run --frozen --with redis ${{ matrix.versions.pins }}
           pytest tests/test_integrations.py tests/test_http.py tests/test_web.py
           tests/test_celery_helpers.py tests/test_celery_real_worker.py
 
