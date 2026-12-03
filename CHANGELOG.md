@@ -33,6 +33,8 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 ### Fixed
 
+- Celery deliveries waiting on an idempotency lease preserve the task retry counter.
+
 - Shared caches batch tag reads and recreate missing version tokens so deleting
   a tag key cannot revive an old entry.
 - HTTP policies honor a host's 429 pause without requiring a configured limiter.

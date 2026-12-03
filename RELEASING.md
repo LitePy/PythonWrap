@@ -27,6 +27,13 @@ was removed; revoke the token it used at <https://pypi.org/manage/account/token/
    `pypi` and `testpypi`. Add yourself as a required reviewer on `pypi` so every real
    upload waits for one click.
 
+## 0.4.x compatibility
+
+Keep the existing retry, shared-cache codec, backend-error, policy-watch, and task
+idempotency defaults in 0.4.x. The planned default switches target 0.5.0. Keep the
+deprecated APIs available until the planned 0.6.0 removals. Review Unreleased entries
+against the patch-release policy before tagging.
+
 ## Every release
 
 1. **Version.** Set `__version__` in `src/python_wrap/__init__.py`. It is the only place

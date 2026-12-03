@@ -495,6 +495,27 @@ def _requeues(task: Any) -> int:
     return int(_header(getattr(task, "request", None), "x_pw_requeues") or 0)
 
 
+def _requeue_delivery(task: Any, error: BaseException, countdown: float, count: int) -> Any:
+    # Celery's Task.retry always increments the delivery's own retry count.
+    import importlib
+
+    exceptions = importlib.import_module("celery.exceptions")
+
+    request = task.request
+    if request.called_directly:
+        raise error
+    headers = {**(request.headers or {}), "x_pw_requeues": count + 1}
+    signature = task.signature_from_request(
+        request, countdown=countdown, retries=request.retries, headers=headers
+    )
+    if not request.is_eager:
+        try:
+            signature.apply_async()
+        except Exception as exc:
+            raise exceptions.Reject(exc, requeue=False) from exc
+    return exceptions.Retry(exc=error, when=countdown, is_eager=request.is_eager, sig=signature)
+
+
 def idempotent_task(
     *,
     key: Any = None,
@@ -530,7 +551,7 @@ def idempotent_task(
     ``key=`` overrides both scopes.
 
     Waiting for a running or dead owner does not use the task's own retry allowance: the
-    re-queue passes ``max_retries=request.retries + 1`` and counts its own re-queues in the
+    re-queue preserves Celery's retry counter and counts its own re-queues in the
     ``x_pw_requeues`` header, up to ``requeue_limit`` (default: enough for a crashed owner's
     lease to expire, ``ceil(lease_ttl / requeue_delay) + 2``). Then `AlreadyRunning` is raised.
 
@@ -548,8 +569,7 @@ def idempotent_task(
             owner's lease frees after this long.
         requeue_delay: Base countdown for a delivery that finds the task running (jittered).
         requeue_limit: Re-queues allowed for one delivery before `AlreadyRunning`.
-        max_retries: Celery ``max_retries`` for the re-queue. Default: the task's own count
-            plus one, so the re-queue never exhausts the task's retries.
+        max_retries: An explicit override uses Celery's standard retry semantics.
     """
     import functools
     import math
@@ -604,6 +624,8 @@ def idempotent_task(
                 countdown = retry_countdown(
                     task, exc, delays=[requeue_delay], jitter=requeue_delay / 2
                 )
+                if max_retries is None and callable(getattr(task, "signature_from_request", None)):
+                    raise _requeue_delivery(task, exc, countdown, count) from None
                 limit = max_retries if max_retries is not None else task.request.retries + 1
                 raise task.retry(
                     exc=exc,

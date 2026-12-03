@@ -177,7 +177,8 @@ def sync_orders(self, account_id: int) -> None: ...
   default, with a `FutureWarning`; it becomes `"delivery"` in 0.5.0). `key=` overrides both.
   A delivery that finds the task running is re-queued after about `requeue_delay` seconds (with
   jitter); those re-queues are counted in the message headers and do not use the task's own
-  `max_retries`. After `requeue_limit` of them (default enough for a crashed owner's lease to
+  `max_retries` by default. An explicit `max_retries=` uses Celery's standard retry counting.
+  After `requeue_limit` of them (default enough for a crashed owner's lease to
   expire) the call raises `AlreadyRunning`. Use a shared store for a fleet.
   The lease is `lease_ttl=60` seconds by default and renewed while the body runs, so a crashed
   owner frees it quickly.

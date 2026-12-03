@@ -137,3 +137,39 @@ def test_task_delivered_twice_runs_once_with_delivery_scope(app):
         again = app.tasks["pw.real.once"].apply_async((4,), task_id="g15-real-same-id")
         assert first.get(timeout=20) == again.get(timeout=20) == 40
     assert runs == [4]
+
+
+def test_waiting_delivery_preserves_task_retry_allowance(app):
+    import threading
+
+    from celery.signals import task_retry
+
+    from python_wrap.celery import idempotent_task
+    from python_wrap.coordination import Lease, LocalLease
+
+    backend = LocalLease()
+    retried = threading.Event()
+    attempts = []
+
+    @app.task(name="pw.real.wait", bind=True, shared=False, max_retries=1)
+    @idempotent_task(scope="delivery", backend=backend, requeue_delay=0.2, requeue_limit=10)
+    def work(self):
+        attempts.append(self.request.retries)
+        if self.request.retries == 0:
+            raise self.retry(countdown=0, exc=TimeoutError("transient"))
+        return "done"
+
+    def on_retry(sender, request, **_):
+        if getattr(sender, "name", None) == "pw.real.wait" and request.retries == 0:
+            retried.set()
+
+    task_retry.connect(on_retry, weak=False)
+    try:
+        with start_worker(app, pool="solo", perform_ping_check=False, shutdown_timeout=20):
+            with Lease("idem:celery:pw.real.wait:id:waiting", backend=backend, ttl=20):
+                result = work.apply_async(task_id="waiting")
+                assert retried.wait(10)
+            assert result.get(timeout=20) == "done"
+    finally:
+        task_retry.disconnect(on_retry)
+    assert attempts == [0, 1]
