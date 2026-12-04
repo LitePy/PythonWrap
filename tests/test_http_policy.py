@@ -151,15 +151,13 @@ def test_429_pause_is_visible_to_another_policy() -> None:
             self.values: dict[str, int] = {}
             self.reads = 0
 
-        def eval(self, *args: Any) -> Any:
-            pytest.fail("unexpected script")
+        def eval(self, script: str, count: int, key: str, ttl: int) -> int:
+            self.values[key] = max(ttl, self.values.get(key, 0))
+            return 1
 
         def pttl(self, key: str) -> int:
             self.reads += 1
             return self.values.get(key, -2)
-
-        def set(self, key: str, value: str, *, px: int) -> None:
-            self.values[key] = px
 
     client = Client()
     response = Resp(429)
@@ -170,4 +168,4 @@ def test_429_pause_is_visible_to_another_policy() -> None:
     for _ in range(2):
         with pytest.raises(RateLimitExceeded):
             other.call("api.example", lambda: pytest.fail("request should pause"))
-    assert client.reads == 2
+    assert client.reads == 3

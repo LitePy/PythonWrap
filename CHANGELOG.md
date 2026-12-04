@@ -55,6 +55,8 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 - Shared caches batch tag reads and recreate missing version tokens so deleting
   a tag key cannot revive an old entry.
 - HTTP policies honor a host's 429 pause without requiring a configured limiter.
+- Policies read a shared 429 pause before each attempt. Overlapping responses can extend
+  the pause but cannot shorten it.
 - Failed transactional idempotent calls remove their own unfinished claim.
 - Rebuilding LangChain provider models drops the original SDK clients so their retries
   are disabled while preserving the API settings and HTTP transports.

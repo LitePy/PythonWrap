@@ -456,6 +456,38 @@ def test_redis_tags_and_stampede_lease_across_wrappers(redis_client):
     assert workers[3]("a1") == 2
 
 
+def test_redis_http_pause_is_visible_immediately_and_cannot_shorten(redis_client):
+    from types import SimpleNamespace
+
+    from python_wrap.errors import RateLimitExceeded
+    from python_wrap.http import _EXTEND_PAUSE, HttpPolicy, HttpRetryPolicy
+
+    class PauseClient(ShaClient):
+        def pttl(self, key):
+            return self.execute("PTTL", key)
+
+    host = "pause.example"
+    retry = HttpRetryPolicy(max_retry_after=5)
+    first, second, peer = [
+        HttpPolicy(shared=PauseClient(redis_client.path), retry=retry) for _ in range(3)
+    ]
+
+    def request_while_first_sets_pause():
+        first.call(host, lambda: SimpleNamespace(status_code=429, headers={"Retry-After": "30"}))
+        return SimpleNamespace(status_code=429, headers={"Retry-After": "1"})
+
+    def send():
+        return SimpleNamespace(status_code=200, headers={})
+
+    assert peer.call(host, send).status_code == 200
+    assert second.call(host, request_while_first_sets_pause).status_code == 429
+    assert peer.shared.loaded(Script(_EXTEND_PAUSE))
+    with pytest.raises(RateLimitExceeded) as rejected:
+        peer.call(host, lambda: pytest.fail("the shared pause should prevent this request"))
+    assert rejected.value.retry_after > 5
+    assert peer.call("other.example", send).status_code == 200
+
+
 def test_redis_half_open_rejection_has_positive_wait(redis_client):
     """A caller rejected while the single trial slot is in use must not get a zero wait."""
     breaker = CircuitBreaker(

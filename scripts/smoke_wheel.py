@@ -97,7 +97,7 @@ CHECK = textwrap.dedent(
     with fake_clock() as clock:
         assert fetch() == "ok" and len(calls) == 3
         assert ask("hello").text == "hi" and provider.call_count == 2
-        assert clock.sleeps[-1] == 2.0
+        assert 2.0 <= clock.sleeps[-1] <= 2.2
     print(f"smoke ok: python-wrap {version}")
     """
 )

@@ -27,6 +27,7 @@ from typing import Any
 from python_wrap import _core, _fork
 from python_wrap._backend import BackendMonitor
 from python_wrap._runtime import name_digest
+from python_wrap._scripts import Script
 from python_wrap.deadline import remaining as _deadline_remaining
 from python_wrap.retry import RetryBudget, _compute_delay, http_status, retry, retry_after_header
 from python_wrap.shared import _async_redis_client
@@ -358,6 +359,16 @@ def _pause_key(host: str) -> str:
     return "python-wrap:http-pause:" + name_digest(host)
 
 
+_EXTEND_PAUSE = """
+local ttl = tonumber(ARGV[1])
+if redis.call('PTTL', KEYS[1]) < ttl then
+    redis.call('SET', KEYS[1], '1', 'PX', ttl)
+end
+return 1
+"""
+_EXTEND_PAUSE_SCRIPT = Script(_EXTEND_PAUSE)
+
+
 @dataclass(frozen=True)
 class HttpPolicy:
     """Retries plus a circuit breaker, rate limiter, bulkhead and timeouts for HTTP calls.
@@ -403,9 +414,6 @@ class HttpPolicy:
         default_factory=OrderedDict, init=False, repr=False, compare=False
     )
     _blocked: OrderedDict[str, float] = field(
-        default_factory=OrderedDict, init=False, repr=False, compare=False
-    )
-    _pause_checks: OrderedDict[str, float] = field(
         default_factory=OrderedDict, init=False, repr=False, compare=False
     )
     _pause_monitor: BackendMonitor = field(
@@ -528,18 +536,6 @@ class HttpPolicy:
         shared = resolve_shared(self.shared)
         return None if shared is None else shared.client
 
-    def _should_read_pause(self, host: str) -> bool:
-        now = _core.monotonic()
-        with self._lock:
-            previous = self._pause_checks.get(host)
-            if previous is not None and now - previous < 1:
-                return False
-            self._pause_checks[host] = now
-            self._pause_checks.move_to_end(host)
-            if len(self._pause_checks) > self.max_hosts:
-                self._pause_checks.popitem(last=False)
-            return True
-
     def _remember_pause(self, host: str, seconds: float) -> None:
         if seconds <= 0:
             return
@@ -552,7 +548,7 @@ class HttpPolicy:
 
     def _read_pause(self, host: str) -> None:
         client = self._pause_client()
-        if client is not None and self._should_read_pause(host):
+        if client is not None:
             millis = self._pause_monitor.call(
                 "pttl", lambda: client.pttl(_pause_key(host)), lambda: 0
             )
@@ -564,7 +560,7 @@ class HttpPolicy:
             return
         if not _async_redis_client(client):
             await asyncio.to_thread(self._read_pause, host)
-        elif self._should_read_pause(host):
+        else:
             millis = await self._pause_monitor.acall(
                 "pttl", lambda: client.pttl(_pause_key(host)), lambda: 0
             )
@@ -578,7 +574,9 @@ class HttpPolicy:
             if client is not None:
                 self._pause_monitor.call(
                     "set",
-                    lambda: client.set(_pause_key(host), "1", px=math.ceil(hinted * 1000)),
+                    lambda: _EXTEND_PAUSE_SCRIPT.run(
+                        client, 1, _pause_key(host), math.ceil(hinted * 1000)
+                    ),
                     lambda: None,
                 )
 
@@ -595,7 +593,9 @@ class HttpPolicy:
             self._remember_pause(host, hinted)
             await self._pause_monitor.acall(
                 "set",
-                lambda: client.set(_pause_key(host), "1", px=math.ceil(hinted * 1000)),
+                lambda: _EXTEND_PAUSE_SCRIPT.arun(
+                    client, 1, _pause_key(host), math.ceil(hinted * 1000)
+                ),
                 lambda: None,
             )
 

@@ -57,13 +57,10 @@ against the patch-release policy before tagging.
 
    The default `pytest` run includes the `tests/e2e/` happy-path scenarios.
 
-4. **Merge to `main`**, after the local checks pass. CI and docs run only on pushes
-   to `main`, so PR updates do not start Actions runs. Wait for both workflows on the
-   merged commit to pass before creating a release tag. The Redis integration job is
+4. **Merge to `main`**, after local checks and release-branch CI pass. Wait for CI and
+   the docs workflow on the merged commit before creating a release tag. The Redis integration job is
    required for 0.3.0; the release workflow repeats its real-server gate before any
-   upload, so a skipped local Redis run cannot approve a publication. If the repository requires
-   PR status checks, a maintainer must align that rule with this post-merge policy;
-   new PR commits will not receive CI/docs checks.
+   upload, so a skipped local Redis run cannot approve a publication.
 5. **Rehearse (recommended for a big release).** Tag a pre-release such as `v0.3.0rc1`
    (after setting `__version__ = "0.3.0rc1"`). Every tagged version is published to
    TestPyPI and installed back from that index
