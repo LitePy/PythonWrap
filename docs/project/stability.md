@@ -59,7 +59,7 @@ A provisional module graduates when all four hold:
 
 | Module | Target | Status |
 | --- | --- | --- |
-| `shared`, `coordination`, `quotas`, `stores` | 0.5.0 | Live CI in place; storage formats pinned by `tests/test_stability.py`; 1-minute 4-process soak passed, 1-hour soak pending |
+| `shared`, `coordination`, `quotas`, `stores` | 0.5.0 | Storage formats pinned by `tests/test_stability.py`; [one-hour Redis soak](performance.md#one-hour-redis-soak) completed for the breaker, limiter, retry budget and bulkhead |
 | `http` | 0.5.0 | CI against the real requests and httpx packages; soak pending |
 | `celery` | 0.5.0 | CI against the real Celery package; real-worker tests check propagation on an in-memory broker and worker loss on Redis; soak pending |
 | `async_cache`, `web`, `exporters`, `observability` | 0.6.0 | Changed in 0.4.0b2 |

@@ -123,6 +123,23 @@ The "x bare" factors look dramatic because the bare function is nearly free. Rea
 nanosecond columns: 2,000 ns is two microseconds, a thousandth of a typical 2 ms
 HTTP request.
 
+### One-hour Redis soak
+
+On December 4, 2026, the run started from 0.4.2 branch commit `29aaab7` and used
+the same hardware, Python and Redis versions as the 60-second run.
+
+```bash
+python benchmarks/soak.py --duration 3600 --threads 4 --processes 4 \
+  --redis-url redis://127.0.0.1:16382/1 --limit 1000 --bulkhead 8 --json
+```
+
+The four workers made 6,236,928 logical calls and 1,920,047 dependency calls through
+the simulated outage phases, with 30 timeouts. The rate limiter admitted an average of
+833.6 calls/s.
+All four breakers ended closed and Redis reported no held bulkhead slots. The highest
+worker p99 latency was 56.1 ms. Traced memory grew by roughly 8 MiB per worker, including
+the benchmark's bounded latency samples. The run reports endpoint memory growth.
+
 ## Interpretation
 
 **Cheap (under about 300 ns).** `once`, `throttle`, `log_args` with its level disabled,
