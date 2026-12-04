@@ -81,8 +81,12 @@ class AsyncRedis:
         self.set_calls = 0
         self.closed = False
 
-    async def get(self, key: str) -> bytes | None:
-        return self.data.get(key)
+    def get(self, key: str) -> Any:
+        # redis.asyncio command methods return awaitables from regular methods.
+        async def read() -> bytes | None:
+            return self.data.get(key)
+
+        return read()
 
     async def set(self, key: str, value: bytes, **_: Any) -> bool:
         if self.closed:
@@ -288,3 +292,22 @@ def test_ttl_jitter_shortens_ttls_within_bounds() -> None:
     assert len(set(ttls)) > 1
     with pytest.raises(ValueError):
         memoize(ttl_jitter=1.0)
+
+
+def test_tag_versions_missing_key_cannot_revive_old_result() -> None:
+    from python_wrap.caching import _tag_keys
+
+    client = SyncRedis()
+    store = RedisStore(client, "deleted-tag:", dumps=json.dumps, loads=json.loads)
+    calls = 0
+
+    @memoize(store=store, tags=lambda: ["deleted"])
+    def cached() -> int:
+        nonlocal calls
+        calls += 1
+        return calls
+
+    assert cached() == cached() == 1
+    assert invalidate_tags("deleted", client=client, require_shared=True) >= 1
+    client.delete(*_tag_keys(["deleted"]))
+    assert cached() == cached() == 2

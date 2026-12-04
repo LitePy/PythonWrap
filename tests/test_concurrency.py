@@ -1414,32 +1414,38 @@ def test_rate_limits_disabled_override(fake_clock):
     assert not limiter.try_acquire()
 
 
-def test_rate_limit_override_flipped_while_waiting(fake_clock, monkeypatch):
+def test_rate_limit_override_flipped_while_waiting(fake_clock):
     limiter = RateLimiter(1, 100, block=True)
     limiter.try_acquire()
 
     def sleep(seconds):
         _core.overrides.disable_rate_limits = True
 
-    monkeypatch.setattr(_core, "sleep", sleep)
+    # Restore in this body, not through monkeypatch: fixture teardown order would
+    # otherwise put the fake clock's sleep back as the "original" for later tests.
+    real_sleep = _core.sleep
+    _core.sleep = sleep
     try:
         with limiter:
             pass
     finally:
+        _core.sleep = real_sleep
         _core.overrides.disable_rate_limits = False
 
 
-async def test_rate_limit_override_flipped_while_waiting_async(fake_clock, monkeypatch):
+async def test_rate_limit_override_flipped_while_waiting_async(fake_clock):
     limiter = RateLimiter(1, 100, block=True)
     limiter.try_acquire()
 
     async def async_sleep(seconds):
         _core.overrides.disable_rate_limits = True
 
-    monkeypatch.setattr(_core, "async_sleep", async_sleep)
+    real_async_sleep = _core.async_sleep
+    _core.async_sleep = async_sleep
     try:
         assert await limiter.acquire_async()
     finally:
+        _core.async_sleep = real_async_sleep
         _core.overrides.disable_rate_limits = False
 
 

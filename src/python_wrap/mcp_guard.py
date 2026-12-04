@@ -25,11 +25,10 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import functools
-import threading
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import Any, cast
 
-from python_wrap import _core
+from python_wrap import _core, _fork
 from python_wrap._runtime import seconds as _parse_seconds
 from python_wrap.circuit import CircuitBreaker
 from python_wrap.timeouts import _current_token, checkpoint
@@ -38,7 +37,7 @@ __all__ = ["MCPGuard", "mcp_breaker", "mcp_guard"]
 
 _LAYER_ATTR = "__python_wrap_layer__"
 _BREAKERS: dict[str, CircuitBreaker] = {}
-_BREAKERS_LOCK = threading.Lock()
+_BREAKERS_LOCK = _fork.ForkSafeLock()
 _DEFAULT_RETRY_ON: tuple[type[BaseException], ...] = (ConnectionError, TimeoutError, OSError)
 
 

@@ -81,6 +81,14 @@ purpose. A bare client wraps `RedisBreakerState`, `RedisWindow`, `RedisSemaphore
 Layers built this way report `shared=True`, so PW012 stays quiet. Store failures follow
 [`on_backend_error`](../concurrency/shared-limits.md#when-the-shared-store-is-down).
 
+What `shared=` costs per call: the breaker reads its closed state from Redis at most once
+per `state_ttl` (successes are batched), and the retry budget counts each first attempt
+in memory and sends the deposits in batches (`flush_every=1000` or `flush_interval=1.0`
+seconds), so a deposit costs one round trip per 1000 calls under load, or one per second
+when traffic is slow, instead of one per call. Withdrawals, which happen only on a retry, go
+to Redis at once. Every script runs with `EVALSHA` and is sent in full only after a
+`NOSCRIPT` reply.
+
 ## Explaining a policy
 
 `Policy.explain()` (or `python_wrap.doctor.explain`) lists the layers outermost first with
@@ -91,7 +99,8 @@ from python_wrap import RetryBudget, policy, retry, timeout
 
 stack = policy(
     name="catalog",
-    retry=retry(max_attempts=3, on=ConnectionError, budget=RetryBudget()),
+    retry=retry(max_attempts=3, delay=0.1, backoff=2, jitter="equal",
+                on=ConnectionError, budget=RetryBudget()),
     timeout=timeout(2),
 )
 report = stack.explain()
@@ -120,7 +129,7 @@ assert "PW006" in [finding.code for finding in report.findings]  # timeout outsi
 
 ### Findings
 
-The doctor reports codes PW001 to PW019 (the table lists them by group, not strictly in numeric order).
+The doctor reports codes PW001 to PW025 (the table lists them by group, not strictly in numeric order).
 
 | Code | Severity | Meaning |
 | --- | --- | --- |
@@ -144,8 +153,10 @@ The doctor reports codes PW001 to PW019 (the table lists them by group, not stri
 | PW020 | warning | An `mcp_guard` (or a pydantic-ai / OpenAI Agents SDK tool wrapped by the python-wrap adapters) has no timeout: a hung server or tool holds the agent turn forever. See [Agent frameworks and MCP](../ai/agent-frameworks.md#doctor-checks). |
 | PW021 | warning | An `mcp_guard` retries every tool (`retry=` without `retry_tools=`): a retried MCP write may run twice. |
 | PW022 | warning | `memoize` with a shared store and no `key=` on a function with dict, set or unannotated parameters: equal arguments are keyed alike in every process, but an unsupported object raises `TypeError`. |
-| PW023 | warning | `python_wrap.celery.check_visibility`: a blocking limiter, unbounded bulkhead queue or retry `max_time` can outlive the broker's visibility timeout, so the broker delivers the task again while it still runs. |
-| PW024 | warning | With `--multiprocess`, a retry layer has no backoff or jitter; workers may retry together. Use `backoff=2, jitter="full"`. |
+| PW023 | warning | `python_wrap.celery.check_visibility`: a blocking limiter, unbounded bulkhead queue, retry `max_time`, or an `idempotent_task` lease (`lease_ttl`) can outlive the broker's visibility timeout, so the broker delivers the task again while it still runs (for a lease: a redelivery finds the lease held and is re-queued until it expires). |
+| PW024 | warning | A retry layer has no backoff or jitter (`backoff=1` or no `jitter`): callers that fail together retry together, and with `--multiprocess` every worker does. Use `backoff=2, jitter="full"`. |
+| PW025 | warning | A retry on every `Exception` with neither `retry_if=` nor `retry_if_result=`: programming errors and non-transient failures are retried. Narrow `on=` or add a predicate. Fires together with PW003, which also covers a broad `on=` with only `retry_if_result=`. |
+| PW026 | warning | `memoize` with a shared store that uses plain pickle: anyone who can write the namespace can run code in every reader. Use `json_codec()` or `configure(cache_codec="json")`. See [Shared caches](../caching/stores-and-credentials.md#codecs). |
 | PW018 | warning | A python-wrap LLM retry wraps an SDK client (`llm_retry(client=...)`) whose own retries are still on: attempts multiply (4 x 3 = 12). See [OpenAI and Anthropic SDK clients](../ai/openai-anthropic.md#doctor-checks). |
 | PW019 | warning | A retry wraps a streamed LLM call (`stream_timeout`) without `resume_safe`: a replay after output started repeats text and half-done tool calls. |
 

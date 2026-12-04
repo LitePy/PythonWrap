@@ -107,8 +107,12 @@ A shared store (`RedisStore`, `AsyncRedisStore`) and the `idempotent`/`single_in
 keys use a canonical encoding: dict items and set members are sorted, so the same
 arguments give the same key in every process whatever its `PYTHONHASHSEED` or insertion
 order. Plain data (None, bool, int, float, str, bytes, tuple, list, dict, set, frozenset),
-enums, dataclasses, `datetime` and `decimal` values, `UUID` and paths are supported. Any
-other object raises `TypeError` naming the argument; pass `key=` for it. Redis keys carry
+enums, dataclasses, `datetime` and `decimal` values, `UUID` and paths are supported. Subclasses
+of these base types encode like their base. Named tuples carry their class, so a named tuple and
+a plain tuple with the same items get different keys. An object with a `__cache_key__()` method
+is encoded through the value that method returns. `0.0` and `-0.0` share one key. Any
+other object raises `TypeError` naming the argument; pass `key=` for it. See
+[stores and credentials](stores-and-credentials.md#cache-keys) for the `cache_key_of` helper. Redis keys carry
 a `k2:` format marker, so entries written by 0.4.0b1 are never misread and simply expire
 (`clear()` still removes them). `doctor` reports PW022 for a cached function with a shared
 store and no `key=` whose parameters are dicts, sets or unannotated.
@@ -344,7 +348,7 @@ from python_wrap import RedisStore, memoize
 
 client = redis.Redis(socket_timeout=2, socket_connect_timeout=2)
 
-@memoize(store=RedisStore(client, prefix="pricing:v1:", fail_open=False), ttl=300)
+@memoize(store=RedisStore(client, prefix="pricing:v1:", on_backend_error="raise"), ttl=300)
 def price(sku: str) -> float:
     return load_price(sku)
 ```
@@ -486,6 +490,12 @@ Unlike v0.1, every decorated function gets its own store, even when one `cache(.
 ## Events
 
 `memoize` (and `cache`) emit `cache.hit`, `cache.miss` and `cache.evicted` (field `reason`: `"lru"` or `"ttl"`) to `python_wrap.events` listeners, with the function's qualified name. With `stale_ttl` they also emit `cache.stale` (a stale value was served and a background refresh started; the hit itself is reported as `cache.hit`) and `cache.refresh_failed` (field `exception`). With no listener registered this costs one list check. See [Metrics](../observability/metrics.md) for recipes.
+
+## Shared tags and leases
+
+Use `tags=` to attach versioned tags to entries. In a worker that has not created a tagged cache, pass the Redis client explicitly to `invalidate_tags("orders", client=client, require_shared=True)`. The return value counts successful shared writes. For async Redis clients, await `ainvalidate_tags`.
+
+Use `lock_wait=None` to wait until a shared lease can be acquired. With a finite `lock_wait`, the cache rechecks the stored value when the initial wait expires and continues waiting when the backend confirms a holder is still active.
 
 ## Testing
 

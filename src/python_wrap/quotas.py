@@ -1,4 +1,7 @@
-"""Atomic Redis rate windows and explicit run budgets."""
+"""Atomic Redis rate windows and explicit run budgets.
+
+Provisional: may change in a minor release; target 0.5.0.
+"""
 
 from __future__ import annotations
 
@@ -11,11 +14,23 @@ from typing import Any, TypeVar, cast
 
 from python_wrap import _core, _fork
 from python_wrap._backend import BackendMonitor
-from python_wrap._runtime import digest, seconds
+from python_wrap._runtime import name_digest, seconds, stable_digest
+from python_wrap._scripts import Script
 from python_wrap.errors import RateLimitExceeded
 
 __all__ = ["AsyncRedisWindow", "Quota", "QuotaExhausted", "RedisWindow", "shared_rate_limit"]
 F = TypeVar("F", bound=Callable[..., Any])
+
+
+_QUOTA = """
+local used=tonumber(redis.call('GET',KEYS[1]) or '0')
+if used+tonumber(ARGV[1])>tonumber(ARGV[2]) then return -1 end
+used=redis.call('INCRBY',KEYS[1],ARGV[1])
+if tonumber(ARGV[3])>0 and redis.call('PTTL',KEYS[1])<0 then
+ redis.call('PEXPIRE',KEYS[1],ARGV[3]) end
+return tonumber(ARGV[2])-used
+"""
+_QUOTA_SCRIPT = Script(_QUOTA)
 
 
 class QuotaExhausted(RuntimeError):
@@ -72,21 +87,13 @@ class Quota:
             raise ValueError("Redis quota amount exceeds exact Lua integer range")
         if self.client is None:
             return self._take_local(amount)
-        script = """
-local used=tonumber(redis.call('GET',KEYS[1]) or '0')
-if used+tonumber(ARGV[1])>tonumber(ARGV[2]) then return -1 end
-used=redis.call('INCRBY',KEYS[1],ARGV[1])
-if tonumber(ARGV[3])>0 and redis.call('PTTL',KEYS[1])<0 then
- redis.call('PEXPIRE',KEYS[1],ARGV[3]) end
-return tonumber(ARGV[2])-used
-"""
         assert self._monitor is not None
         monitor = self._monitor
         result = monitor.call(
             "take",
             lambda: int(
-                self.client.eval(
-                    script,
+                _QUOTA_SCRIPT.run(
+                    self.client,
                     1,
                     self.key,
                     amount,
@@ -106,15 +113,34 @@ return tonumber(ARGV[2])-used
             with self._lock:
                 used = self._used
         else:
-            used = int(self.client.get(self.key) or 0)
+            assert self._monitor is not None
+            used = self._monitor.call(
+                "remaining",
+                lambda: int(self.client.get(self.key) or 0),
+                self._fallback_used,
+            )
         return max(0, self.limit - used)
+
+    def _fallback_used(self) -> int:
+        """Usage when the store is down: the local counter in "local" mode, else none."""
+        assert self._monitor is not None
+        if self._monitor.mode != "local":
+            return 0
+        with self._lock:
+            return self._used
 
     def reset(self) -> None:
         if self.client is None:
             with self._lock:
                 self._used = 0
-        else:
-            self.client.delete(self.key)
+            return
+
+        def clear_local() -> None:
+            with self._lock:
+                self._used = 0
+
+        assert self._monitor is not None
+        self._monitor.call("reset", lambda: self.client.delete(self.key), clear_local)
 
 
 _WINDOW = """
@@ -126,6 +152,7 @@ if redis.call('ZCARD',KEYS[1])>=tonumber(ARGV[1]) then
 end
 redis.call('ZADD',KEYS[1],now,ARGV[3]); redis.call('PEXPIRE',KEYS[1],ARGV[2]); return 0
 """
+_WINDOW_SCRIPT = Script(_WINDOW)
 
 
 class _WindowConfig:
@@ -159,10 +186,13 @@ class _WindowConfig:
         return float(self._local.acquire(key))
 
     def _eval_args(self, key: Any) -> tuple[Any, ...]:
+        """Script arguments after the script itself: numkeys, key, calls, period, member."""
+        # Unkeyed windows keep the store key they have always had (the pickle digest of
+        # None); caller-supplied keys use the stable encoding.
+        suffix = name_digest(None) if key is None else stable_digest(key)
         return (
-            _WINDOW,
             1,
-            self.key + ":" + digest(key),
+            self.key + ":" + suffix,
             self.calls,
             max(1, math.ceil(self.period * 1000)),
             uuid.uuid4().hex,
@@ -190,7 +220,7 @@ class RedisWindow(_WindowConfig):
         """Return zero when admitted, otherwise seconds until the oldest slot expires."""
         return self._monitor.call(
             "acquire",
-            lambda: float(self.client.eval(*self._eval_args(key))) / 1000,
+            lambda: float(_WINDOW_SCRIPT.run(self.client, *self._eval_args(key))) / 1000,
             lambda: self._fallback(key),
         )
 
@@ -250,7 +280,7 @@ class AsyncRedisWindow(_WindowConfig):
         """Return zero when admitted, otherwise seconds until the oldest slot expires."""
 
         async def run() -> float:
-            return float(await self.client.eval(*self._eval_args(key))) / 1000
+            return float(await _WINDOW_SCRIPT.arun(self.client, *self._eval_args(key))) / 1000
 
         return await self._monitor.acall("acquire", run, lambda: self._fallback(key))
 

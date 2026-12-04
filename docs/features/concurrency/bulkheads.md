@@ -29,6 +29,14 @@ asyncio.run(main())
 - For "at most N of these at once" with no queue limit, use [`limit_concurrency`](#limit_concurrency).
 - To limit calls per time window instead, use [Rate limits](rate-limits.md). To bound a batch of awaitables you are starting yourself, use [`gather_limit` or `map_async`](async-helpers.md).
 
+
+### Reuse shared slots
+
+Use `Bulkhead(8, name="vendor", backend=semaphore, slot_idle=1)` to let the
+same process reuse a released slot for up to one second. The backend still counts
+that slot during the idle interval, so another process may wait longer. The default
+`slot_idle=0` releases each slot immediately.
+
 ## Bulkhead
 
 | Argument | Meaning |
@@ -96,6 +104,12 @@ Waiting for a slot (the bulkhead `timeout`) runs on **real time**. `fast_mode()`
 
 !!! warning "Threads and event loops have separate limits"
     Sync callers share a `threading.BoundedSemaphore`; async callers use one `asyncio.Semaphore` per event loop (asyncio primitives cannot be shared across loops). So the cap applies separately to threads and to each loop. If one program uses both sides, give each side its own bulkhead. Never use `with bulkhead:` inside a coroutine: waiting for a slot there would block the event loop.
+
+!!! note "Release errors on shared bulkheads"
+    A `Bulkhead` with a shared `backend=` that fails to release its slot logs the error (`backend.error`, `operation="release"`) and returns the call's own result or exception. The slot expires at its TTL. See [shared limits](shared-limits.md#shared-bulkheads).
+
+!!! note "Cost per call on shared bulkheads"
+    Each call on a shared `backend=` makes two store round trips (acquire and release). It does not start a thread: every lease in a process is renewed by one shared daemon thread, started on the first shared acquire, and a call that ends before its first renewal is due costs no renewal work. Waiting callers poll the store with back-off (50 ms doubling to 0.5 s, capped at `ttl / 3` and the time left, plus up to 20 % jitter) instead of every 50 ms. A renewal that starts after the lease's TTL marks it lost.
 
 !!! warning "A bulkhead inside a global limit can starve"
     Suppose `map_async(fetch, urls, limit=10)` calls a function that waits for a per-host `Bulkhead(2)`. A task holds one of the 10 global slots *while it queues for the bulkhead*. If most URLs hit the same host, ten tasks sit on global slots, two work and eight wait, so requests to every other host are blocked behind them (and with a `timeout` or `max_waiting` the waiters may be rejected instead). Two ways out:

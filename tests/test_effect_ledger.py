@@ -278,8 +278,8 @@ def test_ledger_argument_validation(tmp_path: Path) -> None:
 def test_redis_store_reuses_redis_store_settings() -> None:
     client = FakeRedis()
     with pytest.raises(ValueError):
-        EffectLedger(RedisStore(client, "pfx:"))  # fail_open=True by default
-    ledger = EffectLedger(RedisStore(client, "pfx:", fail_open=False))
+        EffectLedger(RedisStore(client, "pfx:"))  # cache writes are skipped by default
+    ledger = EffectLedger(RedisStore(client, "pfx:", on_backend_error="raise"))
     assert isinstance(ledger.store, RedisEffectStore)
     assert ledger.store.prefix == "pfx:effects:"
 

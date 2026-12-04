@@ -175,7 +175,7 @@ from python_wrap.testing import fake_clock
 
 llm = fake_llm(['{"answer": 42}'], usage=(20, 6))
 
-@retry(max_attempts=5, delay=30.0, backoff=2, on=(RateLimitError, OverloadedError))
+@retry(max_attempts=5, delay=30.0, backoff=2, jitter=0, max_delay=300, on=(RateLimitError, OverloadedError))
 def agent(question: str) -> dict:
     return json.loads(llm.complete(messages=[{"role": "user", "content": question}]).text)
 

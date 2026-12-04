@@ -10,6 +10,23 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 ## [Unreleased]
 
+## [0.6.0b1] - 2026-12-04
+
+This beta consolidates the feature work, fixes, default changes and API removals
+since the last published `0.4.0` release. See the [0.6 migration guide] for the
+replacement APIs and metrics.
+
+### Breaking changes
+
+- Redis cache stores and shared token windows no longer accept `fail_open=`. Use
+  `on_backend_error="raise"` for `False` or `on_backend_error="allow"` for `True`.
+- The token-window event `rate_limit.store_error` and its dedicated counters are retired.
+  Use `backend.error` and filter events on `backend="tokens"` for token-window failures.
+- The private `_runtime.digest` alias is removed. `name_digest` preserves the existing
+  digests for internal names, while `stable_digest` is for caller-supplied keys.
+- The deprecated LLM, agent and MCP imports leave the `python_wrap` package root.
+  Use the documented submodule imports. The `mcp_guard` top-level entry point stays available.
+
 ### Security
 
 - Shared SQLite token windows now sample time after taking the writer lock and keep stored
@@ -19,11 +36,75 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
   stay alive and disrupt later invalidations. A synchronous shutdown callback that times out
   exhausts the remaining finite drain budget before another callback can start.
 
+### Added
+
+- `python_wrap._runtime.cache_key_of(value)` exposes stable key encoding for application checks.
+- The key encoder accepts subclasses of builtin types, named tuples and `__cache_key__()`.
+- Shared bulkheads can opt into brief lease reuse with `slot_idle=`.
+
+- LangChain guards compose as runnables, preserve guards on bindings, and cover embeddings.
+
+- SQL idempotency supports async connections, database-clock expiration, and sequential DDL.
+
+- Async retries and HTTP transports can use Redis-backed retry budgets without blocking the loop.
+
+- `configure(live=True)` refreshes omitted retry arguments on already-decorated functions.
+
+- OpenAI and Anthropic adapters support per-key token windows backed by shared Redis or SQLite.
+
+- Tagged cache invalidation returns the number of shared writes and supports
+  `require_shared=True`. Both cache decorators support `lock_wait=None` to wait
+  for the shared lease.
+- Policy watches support strict startup validation and optional polling jitter.
+- HTTP policies cap cached host state with `max_hosts` (default 1000), accept
+  limiter and bulkhead mappings, and share 429 pauses through Redis.
+
+### Changed
+
+- Retry defaults use exponential backoff, equal jitter, and a 30-second scheduled delay cap.
+  Pass `backoff=1, jitter=0, max_delay=None` to restore 0.4.x timing. Explicit delay schedules
+  keep their values. HTTP and Celery backoff use equal jitter by default.
+- Shared Redis caches default to JSON. Existing pickle entries are read as misses.
+  Choose an explicit codec if you need to cache exceptions or other Python objects.
+- Shared backends fall back to local state during an outage. Set
+  `configure(backend_errors="raise")` for 0.4.x behavior. Strict leases and idempotency
+  retain their existing error behavior.
+- Policy watches reject an invalid initial load by default. Pass `strict=False` to keep polling.
+- Celery idempotency defaults to the delivery ID. Pass `scope="arguments"` to retain the
+  0.4.x cache key and behavior.
+
 ### Fixed
+
+- `python_wrap migrate` writes `jitter=0` and `max_delay=None` for source schedules that set
+  neither, so migrated waits are no longer jittered or capped by the new retry defaults.
+
+- Forked PostgreSQL and SQL Server lock backends preserve the parent's active SQL sessions
+  while opening a separate pool in the child.
+- Celery deliveries waiting on an idempotency lease preserve the task retry counter.
+
+- Shared caches batch tag reads and recreate missing version tokens so deleting
+  a tag key cannot revive an old entry.
+- HTTP policies honor a host's 429 pause without requiring a configured limiter.
+- Policies read a shared 429 pause before each attempt. Overlapping responses can extend
+  the pause but cannot shorten it.
+- Cache decorators back off lease requests during a store outage and emit a recovery event
+  when the lease backend responds again.
+- Signed-pickle codec configuration reads its signing secret on Windows as well as POSIX.
+- The local fallback for a shared bulkhead enforces capacity under concurrent admission.
+- Failed transactional idempotent calls remove their own unfinished claim.
+- Rebuilding LangChain provider models drops the original SDK clients so their retries
+  are disabled while preserving the API settings and HTTP transports.
+- LangChain structured output with `include_raw=True` counts token usage from the
+  provider message. Guarded models block direct generation methods that bypass the guard.
 
 - LLM retry ownership is now limited to the task or thread that established it. A copied
   context in a new execution owner no longer suppresses that owner's retries, and stored
   retry scopes do not retain finished tasks.
+- A store error after a successful call no longer replaces the result: circuit breaker bookkeeping (sync and async) and shared bulkhead release are logged and the result is returned. `backend.error` is emitted with operation "success" or "release".
+- Redis and async Redis cache stores: key building and codec work now run outside the backend monitor. A key that cannot be encoded raises `TypeError` and does not count as a store outage. An entry that cannot be decoded is a miss with `cache.rejected(reason="decode")`.
+- `-0.0` and `0.0` now produce the same cache key. This changes the key of `-0.0` arguments only.
+- Half-open circuit rejections carry a positive `retry_after` (local: `min(max(recovery_timeout, 0.05), 1.0)`; shared: time to the trial deadline, at least 50 ms).
+- Every hinted wait (`Retry-After`, breaker hints, retry countdowns) gets up to 10% jitter on top and a 50 ms floor when the hint is 0. Exact hinted waits in tests change accordingly.
 
 ## [0.4.0] - 2026-11-26
 
@@ -173,13 +254,6 @@ shared stores written by other processes). Fixed:
   `configure(shared=...)`, also read by `PolicyRegistry`: breaker state, rate window, bulkhead
   lease and retry budget move to Redis, keyed by the preset name. `SharedBackends` overrides
   one layer. `RetryBudget(backend=...)` and `RedisRetryBudget` cap retries across a fleet.
-
-### Added
-
-- `on_backend_error="raise" | "local" | "allow"` on shared breakers, windows, quotas,
-  bulkheads and `RedisSource`, plus `configure(backend_errors=...)`, `retry_backend_after`,
-  the events `backend.error` / `backend.recovered`, and a `degraded` health status while a
-  fallback is active. `RedisStore`/`AsyncRedisStore` report through the same events.
 
 ## [0.4.0b1] - 2026-11-11
 
@@ -926,7 +1000,9 @@ Core:
 
 Initial release.
 
-[Unreleased]: https://github.com/LitePy/PythonWrap/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/LitePy/PythonWrap/compare/v0.6.0b1...HEAD
+[0.6.0b1]: https://github.com/LitePy/PythonWrap/compare/v0.4.0...v0.6.0b1
+[0.6 migration guide]: https://pythonwrap.readthedocs.io/en/latest/project/migration/#upgrading-to-06
 [0.4.0]: https://github.com/LitePy/PythonWrap/compare/v0.4.0b2...v0.4.0
 [0.4.0b1]: https://github.com/LitePy/PythonWrap/compare/v0.3.0...v0.4.0b1
 [0.3.0]: https://github.com/LitePy/PythonWrap/compare/v0.2.1...v0.3.0

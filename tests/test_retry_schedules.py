@@ -118,3 +118,17 @@ async def test_cancel_during_scheduled_sleep() -> None:
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+def test_default_schedule_backs_off_with_equal_jitter(fake_clock: FakeClock) -> None:
+    @retry(log_level=None)
+    def fail() -> None:
+        raise ConnectionError
+
+    for _ in range(1000):
+        with pytest.raises(ConnectionError):
+            fail()
+    first, second = fake_clock.sleeps[::2], fake_clock.sleeps[1::2]
+    assert all(0.5 <= delay <= 1 for delay in first)
+    assert all(1 <= delay <= 2 for delay in second)
+    assert max(first) - min(first) > 0.48

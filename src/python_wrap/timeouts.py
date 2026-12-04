@@ -21,7 +21,7 @@ from typing import (
     cast,
 )
 
-from python_wrap import _core
+from python_wrap import _core, _fork
 from python_wrap import deadline as _deadline
 from python_wrap._core import F, P, R
 from python_wrap.errors import TimeoutExpired
@@ -299,7 +299,7 @@ class _Job:
         self.args = args
         self.kwargs = kwargs
         self.context = contextvars.copy_context()  # per call, as with a fresh thread
-        self.done = threading.Lock()
+        self.done = _fork.ForkSafeLock()
         self.done.acquire()
         self.result: Any = None
         self.error: BaseException | None = None
@@ -325,7 +325,7 @@ class _WorkerPool:
     """
 
     def __init__(self) -> None:
-        self.lock = threading.Lock()
+        self.lock = _fork.ForkSafeLock()
         self.idle: list[queue.SimpleQueue[_Job]] = []  # inboxes of idle workers (LIFO)
         self.count = 0
 
@@ -367,7 +367,7 @@ class _WorkerPool:
 
     def reset(self) -> None:
         """After `os.fork`: the parent's workers do not exist in the child."""
-        self.lock = threading.Lock()
+        self.lock = _fork.ForkSafeLock()
         self.idle = []
 
 

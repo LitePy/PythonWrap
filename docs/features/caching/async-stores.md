@@ -90,8 +90,10 @@ async def get_price(sku: str) -> dict:
     return await price(sku)
 ```
 
-By default errors from Redis are logged and treated as misses (`fail_open=True`); pass
-`fail_open=False` to raise. `clear()` scans only this store's prefix and deletes in
+By default Redis connection or server errors are logged and treated as misses
+(`on_backend_error="allow"`); pass `on_backend_error="raise"` to raise. An unencodable key raises `TypeError`
+and is not treated as a store outage. A stored value that cannot be decoded is a miss
+(`cache.rejected`, `reason="decode"`). See [stores and credentials](stores-and-credentials.md#failure-modes). `clear()` scans only this store's prefix and deletes in
 batches with `UNLINK`.
 
 With several processes sharing the store, add `lock=AsyncRedisLock(client)` so only one
@@ -146,7 +148,6 @@ threads.
 
 ## Serialization and trust
 
-Entries are stored as `(value, expires_at)` pairs. The default serializer is pickle,
-and unpickling bytes an attacker can write to Redis can execute arbitrary code, so use
-pickle only with a Redis instance you fully trust. For anything else pass
-`json_codec()`; values must then be JSON-serializable and tuples come back as lists.
+Entries are stored as `(value, expires_at)` pairs. The default serializer is JSON.
+Values must be JSON-serializable, and tuples come back as lists. Use a codec that
+supports exceptions if you set `cache_exceptions=`.

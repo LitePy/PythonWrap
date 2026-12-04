@@ -17,7 +17,7 @@ from python_wrap.stores import signed_pickle_codec
 client = redis.Redis(socket_timeout=2, socket_connect_timeout=2)
 dumps, loads = signed_pickle_codec(b"replace-with-a-secret-at-least-16-bytes")
 store = RedisStore(client, prefix="myapp:price:", version=1,
-                   dumps=dumps, loads=loads, fail_open=False)
+                   dumps=dumps, loads=loads, on_backend_error="raise")
 
 @memoize(store=store, ttl=300)
 def price(sku: str) -> float:
@@ -26,15 +26,78 @@ def price(sku: str) -> float:
 
 Keys are hashed by default. `key_format=` can provide an external string key when
 other code needs to seed or inspect entries. `version=` isolates a new deployment's
-entries. Implicit pickle is deprecated; pass `signed_pickle_codec(secret)` or
-`json_codec()` from `python_wrap.stores`. `configure(cache_codec=(dumps, loads))`
-sets the default for both sync and async Redis stores. Entries are opaque tuples,
-so custom serializers must round-trip them. Invalid signatures are misses and emit
-`cache.rejected` before anything is unpickled.
+entries. Entries are opaque tuples, so custom serializers must round-trip them.
+Invalid signatures are misses and emit `cache.rejected` with `reason="signature"`
+before anything is unpickled.
 
-`fail_open=True` (the default) logs a backend error and treats a read as a miss or a
-write as a no-op. Set it to `False` when persistence is part of correctness, especially
-for [idempotency](../concurrency/leases-and-idempotency.md#idempotency).
+### Codecs
+
+Choose the codec explicitly. The options:
+
+| Choice | Use when |
+| --- | --- |
+| `dumps=json_codec()[0], loads=json_codec()[1]` | Results are JSON-shaped (dicts, lists, strings, numbers). Safe on shared Redis. |
+| `dumps, loads = signed_pickle_codec(secret)` | Python objects must round-trip. The secret is passed in code. |
+| `configure(cache_codec="json")` | One line sets JSON for every `RedisStore` and `AsyncRedisStore` built without `dumps=`/`loads=`. |
+| `configure(cache_codec=("signed-pickle", "APP_CACHE_SECRET"))` | Same, with the signing secret read from the named environment variable when each store is built. The variable must be set and at least 16 bytes, or `ValueError` names it. |
+| `configure(cache_codec=(dumps, loads))` | A project-wide custom pair. |
+
+<!-- skip -->
+```python
+from python_wrap import configure
+
+# APP_CACHE_SECRET is set in the deployment environment, never in code.
+configure(cache_codec=("signed-pickle", "APP_CACHE_SECRET"))
+```
+
+Shared Redis caches default to JSON. After upgrading, old pickle entries fail JSON
+decoding and are treated as misses. Set `version=` to retire the old namespace at once.
+JSON values must be serializable, and tuples decode as lists. To use `cache_exceptions`,
+select a codec that can serialize exceptions, such as a signed pickle codec.
+Doctor reports use of plain pickle as PW026.
+
+### Failure modes
+
+Redis and codec failures fall into three groups:
+
+| Situation | Result |
+| --- | --- |
+| Redis client error (connection, timeout, server error) | Store outage: `on_backend_error="allow"` (the default) logs `backend.error` and treats a read as a miss or a write as a no-op. `on_backend_error="raise"` raises. `"local"` behaves like `"allow"`. |
+| Key cannot be encoded (for example an unsupported argument type) | `TypeError` to the caller. Not a store outage: no `backend.error`, and `on_backend_error` does not apply. |
+| Stored value cannot be decoded | A miss, with `cache.rejected` and `reason="decode"`; `reason="signature"` for a bad signature. |
+| Value cannot be encoded by `dumps` | The error propagates to the caller. |
+
+Set `on_backend_error="raise"` when persistence is part of correctness, especially
+for [idempotency](../concurrency/leases-and-idempotency.md#idempotency). The
+async store (`AsyncRedisStore`) follows the same rules.
+
+The explicit `on_backend_error=` argument takes precedence over
+`configure(backend_errors=...)`. A shared cache defaults to `"allow"` when neither is set.
+
+### Cache keys
+
+Shared stores derive keys with the canonical encoder used by `memoize`. Plain
+values, their subclasses (for example a `str` subclass), named tuples
+(encoded with their class, so they never collide with a plain tuple) and `-0.0`/`0.0`
+(one key) are handled. For your own types, define `__cache_key__()` returning a value
+the encoder already accepts:
+
+```python
+from python_wrap._runtime import cache_key_of
+
+class Region:
+    def __init__(self, code: str, zone: int) -> None:
+        self.code, self.zone = code, zone
+
+    def __cache_key__(self) -> tuple[str, int]:
+        return (self.code, self.zone)
+
+assert cache_key_of(Region("eu", 2)) == cache_key_of(Region("eu", 2))
+```
+
+`cache_key_of` is available as `python_wrap._runtime.cache_key_of`. It is not part of the
+top-level public API. It raises `TypeError` for a value with no stable form, so you can
+check an argument type before relying on it in a shared store.
 
 `cache_info().currsize` is **None** for this adapter: statistics never scan Redis.
 `clear()` scans only the escaped namespace and deletes in bounded batches; clearing a
@@ -103,7 +166,7 @@ from python_wrap import RedisLock, RedisStore, invalidate_tags, memoize
 client = Redis()
 
 @memoize(
-    store=RedisStore(client, "orders:", fail_open=False),
+    store=RedisStore(client, "orders:", on_backend_error="raise"),
     ttl=300,
     ttl_jitter=0.1,
     lock=RedisLock(client),

@@ -35,13 +35,13 @@ def test_local_fallback_emits_one_event_and_degrades_health() -> None:
     assert health.summary()["status"] == "degraded"
 
 
-def test_raise_is_the_default_and_configure_changes_it() -> None:
-    breaker = CircuitBreaker(name="g1-raise", backend=RedisBreakerState(Dead()))
-    with pytest.raises(ConnectionError):
-        breaker.call(lambda: 1)
-    with configured(backend_errors="allow"):
-        allowed = CircuitBreaker(name="g1-cfg", backend=RedisBreakerState(Dead()))
-        assert allowed.call(lambda: 2) == 2
+def test_local_is_the_default_and_configure_can_restore_raise() -> None:
+    breaker = CircuitBreaker(name="g1-default", backend=RedisBreakerState(Dead()))
+    assert breaker.call(lambda: 1) == 1
+    with configured(backend_errors="raise"):
+        strict = CircuitBreaker(name="g1-strict", backend=RedisBreakerState(Dead()))
+        with pytest.raises(ConnectionError):
+            strict.call(lambda: 2)
 
 
 def test_window_local_fallback_enforces_limit_in_process() -> None:

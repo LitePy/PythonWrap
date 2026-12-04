@@ -89,6 +89,25 @@ Published tasks carry the current request id. Pass `inherit_deadline=True` to `i
 when a task should stop within the caller's remaining budget; it is off by default
 because most queued tasks must continue after the request ends.
 
+What is propagated:
+
+- `x_request_id`: the publisher's bound request id. The worker binds it again, so the
+  task's log lines carry the same `request_id`. A header the caller sets explicitly is kept.
+  The task's log context has `request_id_inherited`: `True` when the header arrived,
+  `False` when the task was published outside a request.
+- `x_deadline_at` (only with `inherit_deadline=True`): the publisher's deadline as an
+  absolute wall-clock time. The worker runs the task under the smaller of that remaining
+  time and its own time limit; a deadline that has already passed gives a zero budget.
+
+Clock skew: the inherited deadline is compared with the worker's clock, so the hosts'
+clocks must be synchronised (NTP or the platform equivalent). A worker clock that runs
+ahead of the publisher's shortens the task's budget by the difference; one that runs
+behind lengthens it. python-wrap does not correct for skew. A few seconds of drift is a
+few seconds of budget, so keep it small relative to the deadlines you send.
+
+The header and budget behaviour is checked against a real Celery worker in
+`tests/test_celery_real_worker.py` (embedded solo-pool worker, in-memory broker).
+
 ### Retrying tasks with Celery and python-wrap together
 
 Keep the two retry layers apart: python-wrap's in-process `retry` handles short blips
@@ -143,7 +162,7 @@ install(app)  # soft limit, else hard limit minus hard_margin=5 s, becomes the d
 
 
 @app.task(bind=True, acks_late=True, max_retries=8, time_limit=300)
-@idempotent_task(store=result_store)       # RedisStore(client, "tasks:", fail_open=False)
+@idempotent_task(scope="delivery", store=result_store)  # RedisStore(client, "tasks:", on_backend_error="raise")
 @resilient_task(vendor_policy, delays=[30, 120, 600])
 def sync_orders(self, account_id: int) -> None: ...
 ```
@@ -152,11 +171,46 @@ def sync_orders(self, account_id: int) -> None: ...
   `CircuitOpenError`, `RateLimitExceeded` and `BulkheadFull`, using the error's `retry_after`
   as the countdown. With `requeue_when_limited=True` (default) a blocking limiter raises
   instead of sleeping, so the task waits in the queue and never holds a worker slot.
-- `idempotent_task(key=..., store=..., ttl=...)` keys on task name plus arguments: a second
-  delivery returns the stored result, and a delivery that finds the task running is re-queued
-  after `requeue_delay` seconds instead of run. Use a shared store for a fleet.
+- `idempotent_task(scope=..., store=..., ttl=...)` runs the body once per key. `scope="delivery"`
+  keys on the task's id, so redeliveries and retries of one task run once while two tasks with
+  the same arguments each run. Delivery scope is the default. Pass `scope="arguments"` to
+  keep the 0.4.x key based on task name and arguments. `key=` overrides both.
+  A delivery that finds the task running is re-queued after about `requeue_delay` seconds (with
+  jitter); those re-queues are counted in the message headers and do not use the task's own
+  `max_retries` by default. An explicit `max_retries=` uses Celery's standard retry counting.
+  After `requeue_limit` of them (default enough for a crashed owner's lease to
+  expire) the call raises `AlreadyRunning`. Use a shared store for a fleet.
+  The lease is `lease_ttl=60` seconds by default and renewed while the body runs, so a crashed
+  owner frees it quickly.
 - `check_visibility(policy, visibility_timeout)` reports PW023 for blocking limiters,
-  unbounded bulkhead queues and retry `max_time` that outlive the visibility timeout.
+  unbounded bulkhead queues and retry `max_time` and an `idempotent_task` lease longer than the visibility timeout.
+
+### Idempotent tasks: what runs twice, what does not
+
+`idempotent_task` with `scope="delivery"` is the default to reach for. The table covers the
+cases that matter; a crash between an external effect and its recorded result is the one case
+that can still run an effect twice (see the transactional store for that).
+
+| Situation | `scope="delivery"` (default) | `scope="arguments"` |
+|---|---|---|
+| Broker delivers one task id twice (late ack, visibility timeout) | runs once | runs once |
+| Application retries a task after a failure (same id) | runs (a failed run stores no result) | runs (same) |
+| Same task id delivered again while the first run is still going | re-queued, then the stored result | re-queued, then the stored result |
+| Periodic job, same arguments, new task id each time | runs every time | runs once per `ttl` (skips the repeats) |
+| Two independent calls with the same arguments, new ids | both run | the second returns the first result |
+| Worker killed mid-run, task redelivered later | runs after the lease expires (the lease is 60 s by default) | same |
+| Direct call, no task id (tests, eager calls) | `TypeError`: pass `key=` | runs |
+| External effect done, worker killed before the result is stored | runs the effect again | runs the effect again |
+
+<!-- skip -->
+```python
+from python_wrap.celery import idempotent_task
+
+
+@app.task(bind=True, acks_late=True)
+@idempotent_task(scope="delivery", ttl="10m")  # one run per task id, however often delivered
+def sync_orders(self, account_id: int) -> None: ...
+```
 
 ## Worker lifecycle
 

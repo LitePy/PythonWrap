@@ -13,7 +13,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'fix/**']
+    branches: [main, 'fix/**', 'release/**']
   pull_request:
   workflow_dispatch:
 
@@ -230,13 +230,24 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y redis-server
       - run: uv sync --group dev --frozen
       - name: Validate atomic backend scripts against Redis
-        run: uv run --no-sync pytest tests/test_redis_backends.py tests/test_fork_safety.py
+        run: >-
+          uv run --no-sync --with 'requests>=2.32' pytest tests/test_redis_backends.py
+          tests/test_fork_safety.py tests/test_redis_scripts_live.py tests/test_backend_recovered.py
+          tests/test_http_requests.py
 
   framework-integration:
     # Oldest supported and newest releases of each framework, so an adapter that only
     # works on one end of the range shows up here.
     name: Frameworks (${{ matrix.versions.name }})
     runs-on: ubuntu-latest
+    env:
+      PW_CELERY_REDIS_URL: redis://127.0.0.1:6379/0
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
     strategy:
       fail-fast: false
       matrix:
@@ -261,9 +272,26 @@ jobs:
       - run: uv sync --group dev --frozen
       - name: Exercise real framework request/task lifecycles and HTTP clients
         run: >-
-          uv run --frozen ${{ matrix.versions.pins }}
+          uv run --frozen --with redis ${{ matrix.versions.pins }}
           pytest tests/test_integrations.py tests/test_http.py tests/test_web.py
-          tests/test_celery_helpers.py
+          tests/test_celery_helpers.py tests/test_celery_real_worker.py
+
+      - name: Prefork workers keep a policy watch alive after os.fork
+        run: uv run --frozen python scripts/prefork_check.py
+
+      - name: LangChain provider contracts
+        if: matrix.versions.name == 'latest'
+        run: >-
+          uv run --frozen --with langchain --with langchain-openai --with langchain-anthropic
+          pytest tests/test_langchain_adapter.py tests/test_langchain_providers.py
+
+      - name: LangChain minimum core contracts
+        if: matrix.versions.name == 'oldest'
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        run: >-
+          uv run --frozen --no-default-groups --group core-test --with 'langchain-core==0.3.0'
+          pytest tests/test_langchain_adapter.py
 
   sql-backends:
     # PgAdvisoryLock, SqlAppLock and the transient-error predicates against real servers.
@@ -307,7 +335,7 @@ jobs:
           exit 1
       - name: Live SQL backend tests
         run: >-
-          uv run --frozen --with 'sqlalchemy>=2' --with 'psycopg[binary]>=3.1'
+          uv run --frozen --with 'sqlalchemy[asyncio]>=2' --with aiosqlite --with 'psycopg[binary]>=3.1'
           --with 'pymssql>=2.3' pytest tests/test_sql_backends_live.py tests/test_transient_predicates.py
           tests/test_sql_result_store.py
       - name: Install the Microsoft ODBC driver for SQL Server

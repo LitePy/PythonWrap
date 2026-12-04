@@ -63,15 +63,25 @@ Measured on an Apple M2 Pro (10 cores, 16 GB), macOS, CPython 3.14.7, full run
 
 Shared backends, measured with an in-memory stand-in for the Redis client, so the
 numbers show what the library adds around a store round trip, not the network
-(`python benchmarks/run.py --filter shared`, CPython 3.11 on the same machine):
+(`python benchmarks/run.py --filter shared`, CPython 3.14.7 on the same machine):
 
 | Decorator | sync ns/call | async ns/call |
 | --- | ---: | ---: |
-| circuit_breaker (shared) | 2,878 | 85,428 |
-| circuit_breaker (shared, async via thread) | - | 145,410 |
-| Bulkhead(8) (shared) | 36,109 | 117,264 |
-| Bulkhead(8) (shared, async via thread) | - | 191,379 |
-| rate_limit (shared) | 2,960 | 3,315 |
+| circuit_breaker (shared) | 3,042 | 3,031 |
+| circuit_breaker (shared, async via thread) | - | 3,086 |
+| Bulkhead(8) (shared) | 49,788 | 131,548 |
+| Bulkhead(8) (shared, async via thread) | - | 218,877 |
+| rate_limit (shared) | 3,604 | 4,295 |
+
+The breaker rows changed with the open-state cache and the inline cached path: the same run
+of the previous release (its code at HEAD, same interpreter) measured the async breaker at
+93,471 ns and through a thread at 158,961 ns, with the sync row at 3,528 ns. The other rows
+were measured in the same run and are shown as they came out of it.
+
+On the 0.4.2 branch, a quick run on the same hardware with CPython 3.11.16 measured
+`Bulkhead(8, slot_idle=1)` at 1.95 µs per synchronous call and 2.39 µs per native async
+call with the in-memory Redis stand-in. The shared breaker measured 2.19 µs and 2.49 µs
+respectively. Without slot reuse, the bulkhead measured 13.47 µs and 215.93 µs.
 
 Against a real Redis (local server, CPython 3.11, Apple M2 Pro), from
 `python benchmarks/run.py --filter redis --redis-url redis://localhost:6379/0` (needs the
@@ -84,16 +94,25 @@ Against a real Redis (local server, CPython 3.11, Apple M2 Pro), from
 | rate_limit (redis) | 97,673 |
 | memoize (redis hit) | 83,965 |
 
-The breaker row is low because a closed state is served from its `state_ttl` cache. The
-bulkhead pays two lease round trips plus starting its lease-renewal thread on every
-call; prefer it for calls that take far longer than that. Measure where your service
-runs: these numbers are mostly the network round trip.
+The breaker row is low because a closed state is served from its `state_ttl` cache.
+By default, each bulkhead call makes two lease round trips. A single renewal thread
+serves all synchronous leases in each process. Set `slot_idle=` to reuse a slot for
+nearby calls in the same process. An idle slot remains reserved during that window.
+
+For a one-hour run with the shared retry budget and bulkhead enabled, use
+`python benchmarks/soak.py --processes 2 --threads 8 --duration 3600 --limit 100 --bulkhead 4 --redis-url ...`.
+The JSON report includes the call outcomes and a check for slots left held after the run.
 
 A 60-second soak with 4 processes x 8 threads sharing one Redis breaker and a
 2,000 calls/s limiter (`python benchmarks/soak.py --processes 4 --threads 8 --duration 60
 --limit 2000 --redis-url ...`) admitted 1,996 calls/s across all processes, sent 0.36
 dependency calls per logical call through the outage phases, ended with the breaker
 closed in every process and had no stuck lease or hang.
+
+The 0.4.2 branch also completed a 60-second run with four processes, four threads each,
+a shared retry budget, eight shared bulkhead slots and a 1,000 calls/s limit. On an
+Apple M2 Pro with CPython 3.11.16 and local Redis 8.0.2, it processed 110,489 calls,
+admitted 860 calls/s and ended with all four breakers closed and no slots held.
 
 A closed shared breaker answers from its cached state (`state_ttl`) and sends successes
 in batches, so most calls make no store round trip. The async rows use an awaited
@@ -103,6 +122,23 @@ costs a worker thread per store operation.
 The "x bare" factors look dramatic because the bare function is nearly free. Read the
 nanosecond columns: 2,000 ns is two microseconds, a thousandth of a typical 2 ms
 HTTP request.
+
+### One-hour Redis soak
+
+On December 4, 2026, the run started from 0.4.2 branch commit `29aaab7` and used
+the same hardware, Python and Redis versions as the 60-second run.
+
+```bash
+python benchmarks/soak.py --duration 3600 --threads 4 --processes 4 \
+  --redis-url redis://127.0.0.1:16382/1 --limit 1000 --bulkhead 8 --json
+```
+
+The four workers made 6,236,928 logical calls and 1,920,047 dependency calls through
+the simulated outage phases, with 30 timeouts. The rate limiter admitted an average of
+833.6 calls/s.
+All four breakers ended closed and Redis reported no held bulkhead slots. The highest
+worker p99 latency was 56.1 ms. Traced memory grew by roughly 8 MiB per worker, including
+the benchmark's bounded latency samples. The run reports endpoint memory growth.
 
 ## Interpretation
 

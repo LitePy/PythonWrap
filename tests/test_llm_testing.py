@@ -135,7 +135,7 @@ def test_fake_stream_error_after_chunks_and_validation() -> None:
 def test_rate_limit_fault_with_retry_and_times() -> None:
     llm = fake_llm(["done"])
 
-    @retry(max_attempts=4, delay=1.0, on=RateLimitError)
+    @retry(jitter=0, backoff=1, max_delay=None, max_attempts=4, delay=1.0, on=RateLimitError)
     def ask() -> str:
         return llm.complete(messages=MSG).text
 
@@ -297,7 +297,14 @@ def test_millisecond_agent_test() -> None:
 
     llm = fake_llm(["final answer"], usage=(12, 4))
 
-    @retry(max_attempts=5, delay=60.0, backoff=2, on=(RateLimitError, OverloadedError))
+    @retry(
+        jitter=0,
+        max_delay=None,
+        max_attempts=5,
+        delay=60.0,
+        backoff=2,
+        on=(RateLimitError, OverloadedError),
+    )
     def agent() -> str:
         return llm.complete(messages=MSG).text
 

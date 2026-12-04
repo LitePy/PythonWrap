@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import pickle
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -342,7 +343,7 @@ async def test_redis_store_roundtrip_and_ttl() -> None:
     assert isinstance(store, AsyncCacheStore)
     assert await store.get(("k",)) is None
     await store.set(("k",), ("v", None), 1.5)
-    assert await store.get(("k",)) == ("v", None)
+    assert await store.get(("k",)) == ["v", None]
     (stored_key,) = client.data
     assert stored_key.startswith("p:k2:") and "k" not in stored_key[5:]
     assert client.expiries[stored_key] == 1500
@@ -389,7 +390,7 @@ async def test_redis_store_fail_open_true(caplog: pytest.LogCaptureFixture) -> N
 async def test_redis_store_fail_open_false() -> None:
     client = FakeAsyncRedis()
     client.fail = True
-    store = AsyncRedisStore(client, "p:", fail_open=False)
+    store = AsyncRedisStore(client, "p:", on_backend_error="raise")
     with pytest.raises(ConnectionError):
         await store.get("k")
     with pytest.raises(ConnectionError):
@@ -423,7 +424,7 @@ async def test_amemoize_with_pickle_redis_store() -> None:
     client = FakeAsyncRedis()
     calls = 0
 
-    @amemoize(ttl=60, store=AsyncRedisStore(client, "pk:"))
+    @amemoize(ttl=60, store=AsyncRedisStore(client, "pk:", dumps=pickle.dumps, loads=pickle.loads))
     async def f(n: int) -> tuple[int, int]:
         nonlocal calls
         calls += 1

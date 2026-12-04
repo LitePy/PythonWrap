@@ -130,7 +130,7 @@ class _Core:
         if isinstance(max_body, bool) or not isinstance(max_body, int) or max_body < 0:
             raise ValueError("max_body must be a non-negative integer")
         if getattr(store, "fail_open", False):
-            raise ValueError("idempotency requires a result store with fail_open=False")
+            raise ValueError("idempotency requires a result store with on_backend_error='raise'")
         self.store = MemoryResultStore() if store is None else store
         self.backend = LocalLease() if backend is None else backend
         self.methods = frozenset(m.upper() for m in methods)

@@ -35,6 +35,12 @@ from python_wrap.retry import (
 from python_wrap.testing import disable_retries, fast_mode
 
 
+@pytest.fixture(autouse=True)
+def deterministic_retry_timing():
+    with configured(retry={"backoff": 1, "jitter": 0, "max_delay": None}):
+        yield
+
+
 class Flaky:
     """Fails ``failures`` times, then returns ``"ok"``."""
 
@@ -401,7 +407,8 @@ def test_delay_from_bad_values_use_backoff(fake_clock: FakeClock) -> None:
     retry(Flaky(1), delay=3, delay_from=lambda e: float("nan"))()
     retry(Flaky(1), delay=4, delay_from=lambda e: "x")()  # type: ignore[arg-type,return-value]
     retry(Flaky(1), delay_from=lambda e: -5)()
-    assert fake_clock.sleeps == [2, 3, 4, 0.0]
+    # A hint of zero (here clamped from -5) waits the 50 ms floor, never a tight loop.
+    assert fake_clock.sleeps == [2, 3, 4, 0.05]
 
 
 def test_retry_after_recipe(fake_clock: FakeClock) -> None:
@@ -1459,3 +1466,88 @@ def test_async_result_retry_honours_retry_after(fake_clock: FakeClock) -> None:
 
     assert asyncio.run(call()).status_code == 200
     assert fake_clock.sleeps == [3.0]
+
+
+# --- Hinted waits: per-call jitter, a minimum and validation -------------------------
+
+
+def test_hint_gets_jitter_and_stays_a_lower_bound() -> None:
+    from python_wrap.retry import _hinted
+
+    waits = [_hinted(10.0, 1000.0, hint_jitter=0.1) for _ in range(500)]
+    assert all(10.0 <= wait <= 11.0 for wait in waits)
+    assert max(waits) - min(waits) > 0.5  # spread out, not one instant
+
+
+def test_zero_hint_is_floored(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
+
+    from python_wrap.retry import HINT_FLOOR, _hinted
+
+    retry_mod = importlib.import_module("python_wrap.retry")
+    assert HINT_FLOOR == 0.05
+    assert _hinted(0.0, 1000.0, hint_jitter=0.0) == 0.05
+    waits = [_hinted(0.0, 1000.0, hint_jitter=0.1) for _ in range(200)]
+    assert all(0.05 <= wait <= 0.055 for wait in waits)
+    # The module constant is the default when hint_jitter is not given.
+    monkeypatch.setattr(retry_mod, "HINT_JITTER", 0.0)
+    assert _hinted(0.0, 1000.0) == HINT_FLOOR
+    assert _hinted(500.0, 30.0) == 30.0
+
+
+def test_min_delay_raises_small_hints(fake_clock: FakeClock) -> None:
+    from python_wrap.retry import _hinted
+
+    assert _hinted(0.01, 1000.0, hint_jitter=0.0, min_delay=0.2) == 0.2
+    assert _hinted(0.0, 1000.0, hint_jitter=0.0, min_delay=0.2) == 0.2
+    assert _hinted(3.0, 1000.0, hint_jitter=0.0, min_delay=0.2) == 3.0
+
+    hints = iter([0.01, 0.0])
+    f = Flaky(2)
+    retry(
+        f,
+        max_attempts=3,
+        delay=1,
+        on=ValueError,
+        delay_from=lambda e: next(hints),
+        hint_jitter=0.0,
+        min_delay=0.2,
+    )()
+    assert fake_clock.sleeps == [0.2, 0.2]
+
+
+def test_hint_jitter_zero_is_exact(fake_clock: FakeClock) -> None:
+    f = Flaky(2)
+    retry(f, max_attempts=3, delay=1, on=ValueError, delay_from=lambda e: 3.0, hint_jitter=0)()
+    assert fake_clock.sleeps == [3.0, 3.0]
+
+
+def test_hint_capped_after_jitter(fake_clock: FakeClock) -> None:
+    from python_wrap.retry import _hinted
+
+    for _ in range(100):
+        assert _hinted(500.0, 30.0, hint_jitter=0.5) == 30.0
+    f = Flaky(1)
+    retry(
+        f,
+        max_attempts=2,
+        delay=1,
+        on=ValueError,
+        delay_from=lambda e: 25.0,
+        hint_jitter=0.5,
+        max_delay=30,
+    )()
+    assert 25.0 <= fake_clock.sleeps[0] <= 30.0
+
+
+def test_invalid_hint_jitter_and_min_delay_rejected() -> None:
+    bad_values = [-0.1, float("inf"), float("nan"), True, "0.1"]
+    for bad in bad_values:
+        with pytest.raises(ValueError, match="hint_jitter"):
+            retry(max_attempts=2, hint_jitter=bad)(lambda: None)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="hint_jitter"):
+            retrying(max_attempts=2, hint_jitter=bad)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="min_delay"):
+            retry(max_attempts=2, min_delay=bad)(lambda: None)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="min_delay"):
+            retrying(max_attempts=2, min_delay=bad)  # type: ignore[arg-type]

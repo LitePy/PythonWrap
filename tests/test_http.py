@@ -164,12 +164,12 @@ def test_retry_after_http_date() -> None:
 
 
 def test_retry_after_ignored_when_disabled() -> None:
-    policy = HttpRetryPolicy(respect_retry_after=False, delay=1)
+    policy = HttpRetryPolicy(jitter=0, respect_retry_after=False, delay=1)
     assert retry_delay(Response(429, {"Retry-After": "99"}), 1, policy) == 1.0
 
 
 def test_backoff_cap_and_jitter() -> None:
-    policy = HttpRetryPolicy(delay=1, backoff=2, max_delay=5)
+    policy = HttpRetryPolicy(jitter=0, delay=1, backoff=2, max_delay=5)
     assert [retry_delay(Response(503), n, policy) for n in (1, 2, 3, 4)] == [1, 2, 4, 5]
     jittery = HttpRetryPolicy(delay=1, jitter=0.5)
     assert 1.0 <= (retry_delay(Response(503), 1, jittery) or 0) <= 1.5
@@ -181,7 +181,7 @@ def test_backoff_cap_and_jitter() -> None:
 def test_sync_retries_status_and_closes_discarded(fake_clock: FakeClock) -> None:
     bad1, bad2, good = Response(503), Response(502), Response(200)
     inner = Inner(bad1, bad2, good)
-    transport = RetryTransport(inner, HttpRetryPolicy(delay=1, backoff=2))
+    transport = RetryTransport(inner, HttpRetryPolicy(jitter=0, delay=1, backoff=2))
     assert transport.handle_request(Request()) is good
     assert fake_clock.sleeps == [1, 2]
     assert bad1.closed and bad2.closed and not good.closed
@@ -189,7 +189,7 @@ def test_sync_retries_status_and_closes_discarded(fake_clock: FakeClock) -> None
 
 def test_sync_returns_last_response_when_exhausted(fake_clock: FakeClock) -> None:
     responses = [Response(503) for _ in range(3)]
-    transport = RetryTransport(Inner(*responses), HttpRetryPolicy(delay=1))
+    transport = RetryTransport(Inner(*responses), HttpRetryPolicy(jitter=0, delay=1))
     assert transport.handle_request(Request()) is responses[-1]
     assert fake_clock.sleeps == [1, 2]
     assert not responses[-1].closed
@@ -197,7 +197,7 @@ def test_sync_returns_last_response_when_exhausted(fake_clock: FakeClock) -> Non
 
 def test_sync_retries_exception_then_raises(fake_clock: FakeClock) -> None:
     inner = Inner(ConnectionError("a"), ConnectionError("b"), ConnectionError("c"))
-    transport = RetryTransport(inner, HttpRetryPolicy(delay=1))
+    transport = RetryTransport(inner, HttpRetryPolicy(jitter=0, delay=1))
     with pytest.raises(ConnectionError, match="c"):
         transport.handle_request(Request())
     assert inner.calls == 3
@@ -261,7 +261,7 @@ def test_sync_budget_allows_when_available(fake_clock: FakeClock) -> None:
 def test_sync_deadline_respected(fake_clock: FakeClock) -> None:
     resp = Response(503)
     inner = Inner(Response(503), resp)
-    transport = RetryTransport(inner, HttpRetryPolicy(delay=1, backoff=10))
+    transport = RetryTransport(inner, HttpRetryPolicy(jitter=0, delay=1, backoff=10))
     with deadline(5):
         # first wait 1s fits; second wait 10s would outlast the 4s left
         assert transport.handle_request(Request()) is resp
@@ -272,7 +272,7 @@ def test_sync_events(fake_clock: FakeClock) -> None:
     seen: list[Any] = []
     inner = Inner(Response(503), Response(200))
     with listening(seen.append):
-        RetryTransport(inner, HttpRetryPolicy(delay=1)).handle_request(Request())
+        RetryTransport(inner, HttpRetryPolicy(jitter=0, delay=1)).handle_request(Request())
     names = [e.name for e in seen]
     assert names == ["retry.attempt_failed", "retry.succeeded"]
     assert seen[0].function == "http GET api.example.com"
@@ -280,9 +280,9 @@ def test_sync_events(fake_clock: FakeClock) -> None:
 
     seen.clear()
     with listening(seen.append):
-        RetryTransport(Inner(Response(503)), HttpRetryPolicy(max_attempts=1)).handle_request(
-            Request()
-        )
+        RetryTransport(
+            Inner(Response(503)), HttpRetryPolicy(jitter=0, max_attempts=1)
+        ).handle_request(Request())
     assert [e.name for e in seen] == ["retry.gave_up"]
 
 
@@ -298,7 +298,7 @@ def test_sync_close_and_context() -> None:
 
 async def test_async_retries_and_closes(fake_clock: FakeClock) -> None:
     bad, good = Response(503), Response(200)
-    transport = AsyncRetryTransport(Inner(bad, good), HttpRetryPolicy(delay=2))
+    transport = AsyncRetryTransport(Inner(bad, good), HttpRetryPolicy(jitter=0, delay=2))
     assert await transport.handle_async_request(Request()) is good
     assert fake_clock.sleeps == [2]
     assert bad.closed
@@ -381,7 +381,7 @@ def test_mount_retries_retries_and_mounts(
     bad, good = Response(503), Response(200)
     base.script = [bad, good]
     session = FakeSession()
-    adapter = mount_retries(session, HttpRetryPolicy(delay=3))
+    adapter = mount_retries(session, HttpRetryPolicy(jitter=0, delay=3))
     assert set(session.mounts) == {"http://", "https://"}
     assert session.mounts["https://"] is adapter
     assert isinstance(adapter, base)
@@ -422,7 +422,7 @@ class AioResponse:
 async def test_http_retry_async_status_and_retry_after(fake_clock: FakeClock) -> None:
     script = [AioResponse(429, {"Retry-After": "4"}), AioResponse(503), AioResponse(200)]
 
-    @http_retry(HttpRetryPolicy(delay=1))
+    @http_retry(HttpRetryPolicy(jitter=0, delay=1))
     async def fetch() -> AioResponse:
         return script.pop(0)
 
@@ -433,7 +433,7 @@ async def test_http_retry_async_status_and_retry_after(fake_clock: FakeClock) ->
 async def test_http_retry_exceptions_by_name(fake_clock: FakeClock) -> None:
     calls = 0
 
-    @http_retry(HttpRetryPolicy(delay=1))
+    @http_retry(HttpRetryPolicy(jitter=0, delay=1))
     async def fetch() -> AioResponse:
         nonlocal calls
         calls += 1
@@ -446,7 +446,7 @@ async def test_http_retry_exceptions_by_name(fake_clock: FakeClock) -> None:
 
 
 def test_http_retry_exhausted_returns_last(fake_clock: FakeClock) -> None:
-    @http_retry(HttpRetryPolicy(max_attempts=2, delay=1))
+    @http_retry(HttpRetryPolicy(jitter=0, max_attempts=2, delay=1))
     def fetch() -> AioResponse:
         return AioResponse(503)
 
@@ -520,7 +520,7 @@ def test_real_httpx_transport(fake_clock: FakeClock) -> None:
         return httpx.Response(503 if attempts < 3 else 200, json={"ok": True})
 
     client = httpx.Client(
-        transport=RetryTransport(httpx.MockTransport(handler), HttpRetryPolicy(delay=1))
+        transport=RetryTransport(httpx.MockTransport(handler), HttpRetryPolicy(jitter=0, delay=1))
     )
     assert client.get("https://api.example.com/x").status_code == 200
     assert attempts == 3 and fake_clock.sleeps == [1, 2]
@@ -546,13 +546,39 @@ async def test_real_httpx_async_transport(fake_clock: FakeClock) -> None:
 
 def test_retry_after_garbage_and_odd_values_are_ignored() -> None:
     for bad in ("soon", "", "1_0", "nan", "inf", "Mon, 99 Foo 2020 99:99:99 GMT"):
-        assert retry_delay(Response(503, {"Retry-After": bad}), 1, HttpRetryPolicy(delay=2)) == 2.0
+        assert (
+            retry_delay(Response(503, {"Retry-After": bad}), 1, HttpRetryPolicy(jitter=0, delay=2))
+            == 2.0
+        )
+
+
+def test_retry_after_hint_jitter_and_min_delay_options() -> None:
+    exact = HttpRetryPolicy(hint_jitter=0)
+    assert retry_delay(Response(429, {"Retry-After": "2"}), 1, exact) == 2.0
+    floored = HttpRetryPolicy(hint_jitter=0, min_delay=5)
+    assert retry_delay(Response(429, {"Retry-After": "2"}), 1, floored) == 5.0
+    assert (
+        retry_delay(Response(429, {"Retry-After": "0"}), 1, HttpRetryPolicy(hint_jitter=0)) == 0.05
+    )
+    jittered = HttpRetryPolicy()
+    assert jittered.hint_jitter is None and jittered.min_delay == 0.0
+    for _ in range(100):
+        assert 2.0 <= retry_delay(Response(429, {"Retry-After": "2"}), 1, jittered) <= 2.2
+
+
+def test_hint_options_are_validated() -> None:
+    for bad in (-1, float("inf"), float("nan")):
+        with pytest.raises(ValueError, match="hint_jitter"):
+            HttpRetryPolicy(hint_jitter=bad)
+        with pytest.raises(ValueError, match="min_delay"):
+            HttpRetryPolicy(min_delay=bad)
 
 
 def test_retry_after_negative_and_past_date_mean_retry_now() -> None:
-    assert retry_delay(Response(503, {"Retry-After": "-5"}), 1) == 0.0
+    # "now" is the 50 ms floor: a zero hint never produces a tight retry loop.
+    assert retry_delay(Response(503, {"Retry-After": "-5"}), 1) == 0.05
     past = "Wed, 21 Oct 2015 07:28:00 GMT"
-    assert retry_delay(Response(503, {"Retry-After": past}), 1) == 0.0
+    assert retry_delay(Response(503, {"Retry-After": past}), 1) == 0.05
 
 
 def test_retry_after_header_is_case_insensitive_and_json_fallback_survives_garbage() -> None:

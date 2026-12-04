@@ -45,8 +45,9 @@ from dataclasses import dataclass, field
 from types import MappingProxyType, TracebackType
 from typing import Any, ParamSpec, Protocol, TypeVar, cast, overload
 
-from python_wrap import _core
+from python_wrap import _core, _fork
 from python_wrap._runtime import seconds as _parse_seconds
+from python_wrap._scripts import Script
 from python_wrap.errors import PythonWrapError, TimeoutExpired
 from python_wrap.timeouts import CancelToken, _current_token
 
@@ -404,7 +405,7 @@ class AgentRun:
         self.token = CancelToken(
             f"agent run {run_id}", guard.max_seconds or 0.0, _current_token.get()
         )
-        self._lock = threading.Lock()
+        self._lock = _fork.ForkSafeLock()
         self._steps = 0
         self._history: list[Step] = []
         self._counts: dict[tuple[str, str, str], int] = {}
@@ -1012,7 +1013,7 @@ class MemoryEffectStore:
             raise ValueError("max_entries must be a positive integer")
         self.max_entries = max_entries
         self._data: dict[str, tuple[EffectRecord, float]] = {}
-        self._lock = threading.Lock()
+        self._lock = _fork.ForkSafeLock()
 
     def __len__(self) -> int:
         with self._lock:
@@ -1097,7 +1098,7 @@ class SQLiteEffectStore:
 
         self.path = os.fspath(path)
         self.dumps, self.loads, self.timeout = dumps, loads, timeout
-        self._lock = threading.Lock()
+        self._lock = _fork.ForkSafeLock()
         self._conn: Any = None
         self._pid = 0
         with self._lock:
@@ -1192,6 +1193,7 @@ if (not o) or (ARGV[1]~='' and o==ARGV[1]) then
 end
 return redis.call('HGET',KEYS[1],'data')
 """
+_REDIS_CLAIM_SCRIPT = Script(_REDIS_CLAIM)
 
 _REDIS_SETTLE = """
 if redis.call('HGET',KEYS[1],'owner')==ARGV[1] then
@@ -1201,6 +1203,7 @@ if redis.call('HGET',KEYS[1],'owner')==ARGV[1] then
 end
 return 0
 """
+_REDIS_SETTLE_SCRIPT = Script(_REDIS_SETTLE)
 
 
 class RedisEffectStore:
@@ -1234,7 +1237,7 @@ class RedisEffectStore:
     def from_store(cls, store: Any) -> RedisEffectStore:
         """Reuse a `python_wrap.stores.RedisStore`'s client, prefix and serialisers."""
         if getattr(store, "fail_open", False):
-            raise ValueError("an effect ledger requires a RedisStore with fail_open=False")
+            raise ValueError("an effect ledger requires a RedisStore with on_backend_error='raise'")
         return cls(store.client, store.prefix + "effects:", dumps=store.dumps, loads=store.loads)
 
     def _key(self, key: str) -> str:
@@ -1247,8 +1250,8 @@ class RedisEffectStore:
         return self._decode(self.client.hget(self._key(key), "data"))
 
     def claim(self, record: EffectRecord, ttl: float, expect: str | None, /) -> EffectRecord | None:
-        found = self.client.eval(
-            _REDIS_CLAIM,
+        found = _REDIS_CLAIM_SCRIPT.run(
+            self.client,
             1,
             self._key(record.key),
             expect or "",
@@ -1259,8 +1262,8 @@ class RedisEffectStore:
         return None if found is None or found is False else self._decode(found)
 
     def settle(self, record: EffectRecord, ttl: float, /) -> bool:
-        done = self.client.eval(
-            _REDIS_SETTLE,
+        done = _REDIS_SETTLE_SCRIPT.run(
+            self.client,
             1,
             self._key(record.key),
             record.owner,
@@ -1285,7 +1288,8 @@ def _effect_store(store: Any) -> EffectStore:
     if isinstance(store, str) or hasattr(store, "__fspath__"):
         return SQLiteEffectStore(store)
     raise TypeError(
-        "store must be an EffectStore, a RedisStore(fail_open=False), a SQLite file path or None"
+        "store must be an EffectStore, a RedisStore(on_backend_error='raise'), "
+        "a SQLite file path or None"
     )
 
 
@@ -1312,7 +1316,7 @@ class EffectLedger:
 
     Args:
         store: `MemoryEffectStore` (default), `SQLiteEffectStore`, `RedisEffectStore`, a
-            `python_wrap.stores.RedisStore` with ``fail_open=False``, or a file path
+            `python_wrap.stores.RedisStore` with ``on_backend_error='raise'``, or a file path
             (SQLite). Anything implementing `EffectStore` works.
         ttl: How long records (and replayable results) are kept (``"1d"``).
         lease: How long a ``started`` record is trusted before it counts as crashed;
@@ -1374,7 +1378,7 @@ class EffectLedger:
             raise ValueError("poll must be positive")
         self.poll = poll
         self.name = name
-        self._lock = threading.Lock()
+        self._lock = _fork.ForkSafeLock()
         self._events: dict[str, threading.Event] = {}
         self._orphans: set[str] = set()
         self._local_store = isinstance(self.store, MemoryEffectStore)
@@ -2034,7 +2038,7 @@ def tool(
         dry_result: Returned in a dry run instead of running (a callable is called with
             the tool's arguments); a `DryRun` marker by default.
         store: Result store for deduplication (shared across processes with
-            ``RedisStore(fail_open=False)``); in-process `MemoryResultStore` by default.
+            ``RedisStore(on_backend_error='raise')``); in-process `MemoryResultStore` by default.
         ttl: How long a result is replayed (``"1d"`` by default).
         ledger: An `EffectLedger` to deduplicate with instead of ``store``: the key is
             the provider's tool-call id when one is current (`with_call_id`; adapters
@@ -2370,7 +2374,7 @@ class ToolRegistry:
         self.policy = policy
         self.guard = guard
         self._tools: dict[str, Callable[..., Any]] = {}
-        self._lock = threading.Lock()
+        self._lock = _fork.ForkSafeLock()
         for func in tools:
             self.add(func)
 

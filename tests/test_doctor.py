@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import pickle
 import sys
 import types
 
@@ -22,6 +23,7 @@ from python_wrap import (
 from python_wrap.__main__ import main as cli
 from python_wrap.doctor import Report, doctor, explain
 from python_wrap.presets import db_call, http_client, third_party_api
+from python_wrap.stores import RedisStore, json_codec
 
 
 def codes(report: Report) -> list[str]:
@@ -41,7 +43,9 @@ def test_explain_lists_layers_in_canonical_order_with_settings():
     stack = policy(
         name="io",
         timeout=timeout(2),
-        retry=retry(max_attempts=3, on=ConnectionError, budget=budget, max_time=30),
+        retry=retry(
+            max_attempts=3, on=ConnectionError, budget=budget, max_time=30, backoff=2, jitter="full"
+        ),
         breaker=CircuitBreaker(failure_threshold=4, name="io"),
         bulkhead=Bulkhead(5),
         limiter=RateLimiter(10, 1, name="io"),
@@ -68,17 +72,34 @@ def test_unbounded_retry_is_an_error():
     assert "PW001" in codes(report)
 
 
-def test_multiprocess_retry_warns_without_backoff_or_jitter():
-    stack = policy(retry=retry(on=OSError))
-    assert "PW024" not in codes(stack.explain())
+def test_pw024_without_multiprocess_flag():
+    stack = policy(retry=retry(on=OSError, backoff=1, jitter=0))
+    assert "PW024" in codes(stack.explain())
     assert "PW024" in codes(explain(stack, multiprocess=True))
     safe = policy(retry=retry(on=OSError, backoff=2, jitter="full"))
     assert "PW024" not in codes(explain(safe, multiprocess=True))
+    assert "PW024" not in codes(safe.explain())
+
+
+def test_pw025_broad_exception():
+    report = explain(policy(retry=retry(on=Exception, max_attempts=3)))
+    assert "PW025" in codes(report)
+    assert "PW003" in codes(report)
+    narrow = explain(policy(retry=retry(on=OSError, max_attempts=3)))
+    assert "PW025" not in codes(narrow)
+
+
+def test_pw025_silent_with_retry_if():
+    stack = policy(retry=retry(on=Exception, retry_if=lambda exc: isinstance(exc, OSError)))
+    assert "PW025" not in codes(stack.explain())
+    by_result = policy(retry=retry(on=Exception, retry_if_result=lambda value: value is None))
+    assert "PW025" not in codes(by_result.explain())
 
 
 def test_non_idempotent_retry_is_an_error_only_when_declared():
     stack = policy(
-        retry=retry(max_attempts=3, on=OSError, budget=RetryBudget()), timeout=timeout(1)
+        retry=retry(max_attempts=3, on=OSError, budget=RetryBudget(), backoff=2, jitter="full"),
+        timeout=timeout(1),
     )
     assert stack.explain().ok
     report = stack.explain(idempotent=False)
@@ -97,7 +118,14 @@ def test_warnings_for_missing_timeout_broad_exceptions_and_budget():
 def test_timeout_not_shorter_than_retry_budget():
     report = explain(
         policy(
-            retry=retry(max_attempts=3, max_time=5, on=OSError, budget=RetryBudget()),
+            retry=retry(
+                max_attempts=3,
+                max_time=5,
+                on=OSError,
+                budget=RetryBudget(),
+                backoff=2,
+                jitter="full",
+            ),
             timeout=timeout(5),
         )
     )
@@ -108,7 +136,7 @@ def test_misplaced_layers_in_outer_inner_are_detected():
     # A breaker put *inside* the retry via inner= counts every attempt.
     report = explain(
         policy(
-            retry=retry(max_attempts=2, on=OSError, budget=RetryBudget()),
+            retry=retry(max_attempts=2, on=OSError, budget=RetryBudget(), backoff=2, jitter="full"),
             timeout=timeout(1),
             inner=CircuitBreaker(),
         )
@@ -121,8 +149,8 @@ def test_duplicate_retry_layers_multiply_attempts():
     report = explain(
         policy(
             retry=[
-                retry(max_attempts=3, on=OSError, budget=RetryBudget()),
-                retry(max_attempts=3, on=OSError, budget=RetryBudget()),
+                retry(max_attempts=3, on=OSError, budget=RetryBudget(), backoff=2, jitter="full"),
+                retry(max_attempts=3, on=OSError, budget=RetryBudget(), backoff=2, jitter="full"),
             ],
             timeout=timeout(1),
         )
@@ -131,7 +159,7 @@ def test_duplicate_retry_layers_multiply_attempts():
 
 
 def test_doctor_walks_hand_stacked_decorators(signals_usable_for_layout):
-    @retry(max_attempts=3, on=ConnectionError, budget=RetryBudget())
+    @retry(max_attempts=3, on=ConnectionError, budget=RetryBudget(), backoff=2, jitter="full")
     @timeout(2)
     @memoize
     def fetch(x: int) -> int:
@@ -148,11 +176,11 @@ def test_doctor_flags_retry_outside_breaker_order(signals_usable_for_layout):
     breaker = CircuitBreaker(name="b")
 
     @breaker
-    @retry(max_attempts=2, on=OSError, budget=RetryBudget())
+    @retry(max_attempts=2, on=OSError, budget=RetryBudget(), backoff=2, jitter="full")
     @timeout(1)
     def ok() -> None: ...
 
-    @retry(max_attempts=2, on=OSError, budget=RetryBudget())
+    @retry(max_attempts=2, on=OSError, budget=RetryBudget(), backoff=2, jitter="full")
     @breaker
     @timeout(1)
     def misordered() -> None: ...
@@ -162,7 +190,7 @@ def test_doctor_flags_retry_outside_breaker_order(signals_usable_for_layout):
 
 
 def test_doctor_on_async_and_plain_functions():
-    @retry(max_attempts=2, on=OSError, budget=RetryBudget())
+    @retry(max_attempts=2, on=OSError, budget=RetryBudget(), backoff=2, jitter="full")
     @timeout(1)
     async def fetch() -> int:
         return 1
@@ -371,7 +399,7 @@ def test_pw011_stays_quiet_when_bounded_or_instance_safe():
 
 def test_pw011_found_under_other_layers():
     class Repo:
-        @retry(max_attempts=2, on=ConnectionError, budget=RetryBudget())
+        @retry(max_attempts=2, on=ConnectionError, budget=RetryBudget(), backoff=2, jitter="full")
         @timeout(1)
         @memoize
         def load(self, x: int) -> int:
@@ -451,3 +479,72 @@ def test_cli_doctor_multiprocess(capsys, monkeypatch):
     assert cli(["doctor", "--multiprocess", "pw_doctor_mp:stack"]) == 0
     assert "WARNING PW012" in capsys.readouterr().out
     assert cli(["doctor", "--multiprocess", "--strict", "pw_doctor_mp:stack"]) == 1
+
+
+class _FakeRedis:
+    """Just enough of a Redis client for RedisStore construction and memoize."""
+
+    def __init__(self) -> None:
+        self.data: dict[str, bytes] = {}
+
+    def get(self, name):
+        return self.data.get(name)
+
+    def set(self, name, payload, **options):
+        self.data[name] = payload
+
+    def delete(self, *names):
+        return sum(self.data.pop(name, None) is not None for name in names)
+
+    def scan_iter(self, match=None, count=None):
+        return iter(list(self.data))
+
+
+def test_pw026_implicit_pickle():
+    store = RedisStore(_FakeRedis(), "d:", dumps=pickle.dumps, loads=pickle.loads)
+
+    @memoize(store=store, ttl=60)
+    def price(sku: str) -> float:
+        return 1.0
+
+    report = doctor(price)
+    assert [f.code for f in report.findings] == ["PW026"]
+    assert report.findings[0].severity == "warning"
+    assert report.ok
+
+
+def test_pw026_sees_a_store_wrapped_in_a_delegating_store():
+    class Wrapped:
+        def __init__(self, inner):
+            self.store = inner
+
+        def get(self, key):
+            return self.store.get(key)
+
+        def set(self, key, entry, ttl):
+            self.store.set(key, entry, ttl)
+
+        def delete(self, key):
+            return self.store.delete(key)
+
+        def clear(self):
+            self.store.clear()
+
+        def __len__(self):
+            return 0
+
+    inner = RedisStore(_FakeRedis(), "d:", dumps=pickle.dumps, loads=pickle.loads)
+
+    @memoize(store=Wrapped(inner), ttl=60)
+    def price(sku: str) -> float:
+        return 1.0
+
+    assert "PW026" in [f.code for f in doctor(price).findings]
+
+
+def test_pw026_silent_with_json_codec():
+    @memoize(store=RedisStore(_FakeRedis(), "d:", dumps=json_codec()[0], loads=json_codec()[1]))
+    def price(sku: str) -> float:
+        return 1.0
+
+    assert "PW026" not in [f.code for f in doctor(price).findings]

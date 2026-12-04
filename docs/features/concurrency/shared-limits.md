@@ -3,6 +3,10 @@
 Default limiters, breakers and bulkheads are in-process. Optional Redis backends extend
 coordination across workers; they take a client created by your application.
 
+When a shared store is down, breakers, rate windows, quotas, bulkheads and retry budgets
+fall back to process-local state by default. Set `configure(backend_errors="raise")`
+to restore error propagation. See [store-down rules](#when-the-shared-store-is-down).
+
 ## A run quota
 
 ```python
@@ -116,8 +120,17 @@ async def call_model():
 The lease-backed capacity is shared; `max_waiting` bounds the queue in **each process**.
 `active` and `waiting` report local calls, not a global monitor. Sync and async context
 managers work too. For shared async use `async with capacity` so release can await
-backend I/O. Lease expiry has the same [limits](leases-and-idempotency.md#redis-and-sql-backends)
+backend I/O. A release error is logged through `backend.error` with `operation="release"`
+and does not fail the call: the call's result or exception is kept, and the slot expires
+at its `ttl`. Lease expiry has the same [limits](leases-and-idempotency.md#redis-and-sql-backends)
 as a distributed lock; long external work must tolerate a lost lease.
+
+Shared capacity costs two store round trips per call (acquire and release) and no thread
+per call. Each process runs one renewal thread for all of its leases, started on the first
+shared acquire; a slow store call in that thread delays other renewals in the same process,
+so keep the client's socket timeout short. A process that restarts or forks starts with no
+renewal thread and renews only leases it acquired itself. Waiting callers back off their
+polls from 50 ms up to 0.5 s (capped at `ttl / 3` and the time left), with up to 20 % jitter.
 
 ## Async services
 
@@ -130,8 +143,8 @@ Its `.state` and `.stats` report the last state the store returned in this proce
 `force_open()` raise `TypeError`. `AsyncRedisSemaphore` works with `SharedBulkhead` and
 `Bulkhead(..., backend=...)`; sync `acquire()` raises `TypeError`. Passing an async client
 to `SharedBackends(client=...)`, or `shared=` on a preset or policy, selects these async
-backends. Retry budgets stay per process in that case; pass
-`budget=RedisRetryBudget(sync_client, name)` to share them.
+backends, including `AsyncRedisRetryBudget` for shared retry budgets. Use
+`await budget.astats()` to inspect an async budget.
 
 <!-- skip -->
 ```python
@@ -153,9 +166,20 @@ Every shared backend takes the same option, `on_backend_error`:
 
 | Value | Effect |
 |---|---|
-| `"raise"` (default) | The store error propagates. |
-| `"local"` | Use this process's own breaker, window, quota or bulkhead cap until the store answers. |
+| `"raise"` | The store error propagates. |
+| `"local"` (default) | Use this process's own breaker, window, quota or bulkhead cap until the store answers. |
 | `"allow"` | Admit the call and skip accounting. |
+
+Set the mode explicitly on the backend or in `configure(backend_errors=...)` to override
+the built-in default.
+
+Caches take `on_backend_error` too: `"allow"` (a miss, writes dropped) is their default, and
+`"local"` behaves like `"allow"`. Token windows default to `"local"`. Leases
+(`Lease(..., on_backend_error="allow")`) enter without the lease and set `degraded`; memoize
+uses that to compute the value when its lock store is down. Cache decorators back off lease
+requests for one second after an acquisition error and report when Redis answers again.
+`Lease` itself defaults to
+`"raise"`, which `idempotent` and `single_instance` keep.
 
 <!-- skip -->
 ```python
@@ -168,10 +192,10 @@ breaker = CircuitBreaker(name="vendor", backend=RedisBreakerState(client),
 ```
 
 The first error logs a WARNING and emits `backend.error` (fields `backend`, `operation`, `error`); the next
-success emits `backend.recovered`. While a fallback is active `health.summary()` reports
-`degraded`. Idempotency result stores always raise. `RedisStore` keeps `fail_open`
-(`True` is `"allow"`, `False` is `"raise"`); `RedisSource` takes `on_backend_error` and
-answers its `default`.
+success emits `backend.recovered`. Repeated failures while the store stays down log one
+WARNING per interval, not one per call. While a fallback is active `health.summary()` reports
+`degraded`. Idempotency result stores always raise. `RedisSource` accepts
+`on_backend_error` and serves its configured fallback during an outage.
 
 See [quotas API](../../api/quotas.md), [shared backends API](../../api/shared.md),
 and [bulkhead API](../../api/bulkhead.md).

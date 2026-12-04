@@ -69,6 +69,10 @@ jobs:
             fi
           fi
 
+      - name: Check changelog and stability metadata
+        if: github.ref_type == 'tag'
+        run: uv run --frozen --no-sync python scripts/check_release.py --tag
+
       - name: Install Redis for the release integration gate
         run: sudo apt-get update && sudo apt-get install -y redis-server
 

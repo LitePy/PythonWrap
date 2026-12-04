@@ -31,6 +31,8 @@ What "frozen" covers:
   original exceptions are re-raised unchanged by `retry`.
 - **Ordering.** `ROLES` keeps its order; a new role may be inserted where it belongs.
 - **Events.** Event names are not renamed; fields may be added, not removed.
+  The previously announced retirement of the provisional token-window event
+  `rate_limit.store_error` is documented in the [0.6 migration notes](migration.md#upgrading-to-06).
 
 Not covered: `repr()` text, log message wording, private names (leading underscore),
 undocumented attributes, and exact timing beyond what is documented.
@@ -45,7 +47,7 @@ graduates to stable core by being added to the table above (and to the stability
 
 ### Graduation
 
-A provisional module graduates when all three hold:
+A provisional module graduates when all four hold:
 
 1. **Soak.** A multi-process soak (`benchmarks/soak.py --processes N --redis-url ...`)
    ran for at least an hour against the real backend with no leak, no stuck lease and
@@ -53,16 +55,23 @@ A provisional module graduates when all three hold:
 2. **Live CI.** Its backends run in CI against the real service (Redis, PostgreSQL,
    SQL Server through pymssql and pyodbc), not only against fakes.
 3. **One quiet minor release.** It went through one minor release with no breaking change.
+4. **No fake-only coverage.** No shared feature is covered by fakes only: each of its
+   scripts and shared code paths has at least one test against the real service. Every
+   Lua script must have a live test; `tests/test_stability.py` enforces this by name.
 
 | Module | Target | Status |
 | --- | --- | --- |
-| `shared`, `coordination`, `quotas`, `stores` | 0.5.0 | Live CI in place; storage formats pinned by `tests/test_stability.py`; 1-minute 4-process soak passed, 1-hour soak pending |
+| `shared`, `coordination`, `quotas`, `stores` | 0.5.0 | Storage formats pinned by `tests/test_stability.py`; [one-hour Redis soak](performance.md#one-hour-redis-soak) completed for the breaker, limiter, retry budget and bulkhead |
 | `http` | 0.5.0 | CI against the real requests and httpx packages; soak pending |
-| `celery` | 0.5.0 | CI against the real Celery package (no broker yet); soak pending |
+| `celery` | 0.5.0 | CI against the real Celery package; real-worker tests check propagation on an in-memory broker and worker loss on Redis; soak pending |
 | `async_cache`, `web`, `exporters`, `observability` | 0.6.0 | Changed in 0.4.0b2 |
 
 The storage formats of the backends above are already frozen: a change to them fails the
 stability test and needs a migration note, even before the module graduates.
+
+The target versions are planning milestones. The Redis soak covers the four layers
+listed in its report. It leaves HTTP and Celery soak evidence and the quiet minor
+release requirement open.
 
 ## Support window
 

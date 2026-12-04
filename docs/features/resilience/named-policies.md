@@ -82,7 +82,12 @@ policies.register_backend("default", RedisWindow(...))
 Every builtin exception and the `*_transient` predicates from `python_wrap.predicates` are
 registered already. An unknown name raises ValueError that names the `register_*` call to use.
 
-A watch does not survive a fork. Start it in each worker after the fork.
+Watches and process pools: a `Watch` keeps working in a forked worker. Its poll thread is not
+copied into the child, so the child starts its own the first time it resolves a policy in that
+process (`watch.alive` is False until then, and `watch.pid` names the owning process). Start the
+watch in the parent before forking (a preloading server) or in each worker; both work. The
+`policies` entry of `health.report()` lists each watch with `alive`, `pid`, `interval` and
+`seconds_since_poll`. `scripts/prefork_check.py` runs this path in CI with two forked workers.
 
 `python_wrap.health.health.report()` includes a `policies` entry with each policy's
 generation once the global `policies` registry has loaded one.

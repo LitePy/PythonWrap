@@ -121,7 +121,7 @@ def test_both_models_rate_limited_retries_after_retry_after(make_app: MakeApp, c
     result = app.handle(TICKET, run_id="t-1")
 
     assert result.llm_calls == 4
-    assert clock.sleeps[0] == 7.0  # the provider's Retry-After, honoured, instantly
+    assert 7.0 <= clock.sleeps[0] <= 7.7  # the provider's Retry-After, honoured, plus up to 10% jitter
     assert len(app.payments.refunds) == 1
 
 

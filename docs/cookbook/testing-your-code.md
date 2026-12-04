@@ -55,7 +55,7 @@ gateway = Gateway()
 breaker = CircuitBreaker(failure_threshold=3, recovery_timeout=60, on=ConnectionError)
 
 
-@retry(max_attempts=5, delay=30, backoff=2, on=ConnectionError)  # up to 7.5 minutes of waiting!
+@retry(max_attempts=5, delay=30, backoff=2, jitter=0, max_delay=300, on=ConnectionError)  # up to 7.5 minutes of waiting!
 def charge_with_retry(amount: int) -> str:
     return gateway.charge(amount)
 

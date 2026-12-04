@@ -21,10 +21,28 @@ T = TypeVar("T")
 BACKEND_ERROR_MODES = ("raise", "local", "allow")
 
 
-def default_mode() -> str:
-    from python_wrap.config import get_config
+_project_default: str | None = None
+"""Mirror of ``configure(backend_errors=)``; kept in step by `python_wrap.config`."""
 
-    return str(get_config()["backend_errors"] or "raise")
+
+def _set_default(value: str | None) -> None:
+    """Called by `python_wrap.config` whenever the configuration changes."""
+    global _project_default
+    _project_default = value
+
+
+def default_mode() -> str:
+    """The mode used when a backend was built with no explicit mode."""
+    return _project_default or "local"
+
+
+def resolve_mode(on_backend_error: str | None, default: str) -> str:
+    """Resolve a backend mode from its argument, project configuration or built-in default."""
+    if on_backend_error is None:
+        return _project_default or default
+    if on_backend_error not in BACKEND_ERROR_MODES:
+        raise ValueError(f"on_backend_error must be one of {BACKEND_ERROR_MODES}")
+    return on_backend_error
 
 
 class BackendMonitor:
@@ -47,6 +65,7 @@ class BackendMonitor:
         self._mode = on_backend_error
         self.retry_backend_after = retry_backend_after
         self._until = 0.0
+        self._logged_until = 0.0
         self._down = False
         self._lock = _fork.ForkSafeLock()
         _fork.register(self)
@@ -56,7 +75,7 @@ class BackendMonitor:
             health.register(f"backend:{kind}:{name}", self)
 
     def _reset_after_fork(self) -> None:
-        self._until, self._down = 0.0, False
+        self._until, self._logged_until, self._down = 0.0, 0.0, False
 
     @property
     def mode(self) -> str:
@@ -70,17 +89,23 @@ class BackendMonitor:
         return self.mode != "raise" and time.monotonic() < self._until
 
     def failed(self, exc: BaseException, operation: str) -> None:
+        now = time.monotonic()
         with self._lock:
             self._down = True
-            self._until = time.monotonic() + self.retry_backend_after
-        _core.get_logger(None).warning(
-            "%s backend %r: %s failed (%s); on_backend_error=%s",
-            self.kind,
-            self.name,
-            operation,
-            type(exc).__name__,
-            self.mode,
-        )
+            self._until = now + self.retry_backend_after
+            # A dead store fails every call; one warning per interval is enough.
+            log = now >= self._logged_until
+            if log:
+                self._logged_until = now + max(self.retry_backend_after, 1.0)
+        if log:
+            _core.get_logger(None).warning(
+                "%s backend %r: %s failed (%s); on_backend_error=%s",
+                self.kind,
+                self.name,
+                operation,
+                type(exc).__name__,
+                self.mode,
+            )
         _core.emit(
             "backend.error",
             self.name,

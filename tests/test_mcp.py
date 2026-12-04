@@ -34,7 +34,9 @@ SAMPLE = textwrap.dedent(
 
     safe = policy(
         name="safe",
-        retry=retry(max_attempts=3, on=ConnectionError, budget=RetryBudget()),
+        retry=retry(
+            max_attempts=3, on=ConnectionError, budget=RetryBudget(), backoff=2, jitter="full"
+        ),
         timeout=timeout(2),
     )
     charge = policy(name="charge", retry=retry(max_attempts=3, on=ConnectionError))

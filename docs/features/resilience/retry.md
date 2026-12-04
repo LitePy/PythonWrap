@@ -44,7 +44,13 @@ For several workers, set a project default before decorating functions:
 `configure(retry={"backoff": 2, "jitter": "full", "max_delay": 30})`.
 `jitter="full"` chooses any wait between zero and the capped backoff; `"equal"`
 chooses between half and all of it. A numeric jitter still adds up to that many
-seconds. Bare retry defaults stay unchanged for this release.
+seconds.
+
+A bare `@retry` or `retrying()` uses exponential backoff and equal jitter. The first
+retry waits 0.5 to 1 second, and the second waits 1 to 2 seconds. Scheduled backoff is
+capped at 30 seconds. A server hint keeps its separate ceiling unless you set
+`max_delay=` explicitly. Explicit `delays=` schedules keep their exact values unless
+you configure a cap or jitter.
 
 ## When to use it
 
@@ -65,15 +71,17 @@ The wait before attempt `n + 1` is `min(delay * backoff ** (n - 1), max_delay) +
 | `max_attempts` | `3` | Total calls allowed. `None` retries forever. |
 | `delay` | `1.0` | Base wait in seconds. |
 | `delays` | `None` | Explicit nonempty delay sequence; repeat the last entry. Overrides `delay`/`backoff`, with the same cap and jitter. |
-| `backoff` | `1.0` | Multiplier applied after each failure (use `2` for exponential). |
-| `max_delay` | `None` | Cap on the backoff wait (before jitter). |
-| `jitter` | `0.0` | Up to this many random extra seconds, so many clients do not retry in lockstep. |
+| `backoff` | `2.0` | Multiplier applied after each failure (use `2` for exponential). |
+| `max_delay` | `30.0` | Cap on the backoff wait (before jitter). |
+| `jitter` | `"equal"` | Choose between half and all of the capped wait. A numeric value adds up to that many seconds. |
 | `max_time` | `None` | Total time budget in seconds from the first attempt. |
 | `on` | `Exception` | Exception type(s) that trigger a retry. Anything else propagates immediately. |
 | `retry_if` | `None` | Extra predicate on the exception; retry only if it returns `True`. May be `async def` for async functions. |
 | `retry_if_result` | `None` | Predicate on the return value; `True` means "retry". The last value is returned when retries run out. May be `async def` for async functions. |
 | `on_retry` | `None` | Called with a `RetryState` before each wait. May be async for async functions. Ordinary hook errors are logged and swallowed. |
-| `delay_from` | `None` | Exception or rejected result → seconds or None: exact wait for this attempt (e.g. `Retry-After`). |
+| `delay_from` | `None` | Exception or rejected result → seconds or None: wait for this attempt, with jitter and a floor (e.g. `Retry-After`). |
+| `hint_jitter` | `None` (0.1) | Proportional jitter on hinted waits: `base * (1 + uniform(0, hint_jitter))`. The hint stays a lower bound. `0` makes hints exact. Finite, `>= 0`. |
+| `min_delay` | `0.0` | Minimum for hinted waits, in seconds; a smaller hint is raised to it. Finite, `>= 0`. |
 | `budget` | `None` | A `RetryBudget` shared with other retried code, so retries stay a fraction of traffic. |
 | `logger` | package logger | Logger or logger name for the per-retry message. |
 | `log_level` | `WARNING` | Level of the per-retry message; `None` disables it. |
@@ -265,12 +273,29 @@ assert stats is not None and stats.budget_exhausted > 0
 
 `budget.stats` returns a `RetryBudgetStats` with `requests` and `retries` (in the current window), `rejected` (refused since creation or the last `reset()`) and `allowed` (retries it would grant right now). One budget is thread-safe and can be shared across threads, event loops, `retry` decorators and `retrying` blocks; it never blocks or sleeps. To give every retry in the project the same budget, set it once with `configure(retry={"budget": RetryBudget()})` before decorating; pass `budget=None` to opt a function out.
 
+A budget that lives in Redis (`RedisRetryBudget`, or a preset built with `shared=`) batches
+its deposits: a first attempt is counted in memory and sent with the next batch, at
+`flush_every` deposits or `flush_interval` seconds, whichever comes first. Withdrawals and
+`stats` flush the batch first, so a retry always sees every call made in this process. A
+deposit never raises; if the store is down its count moves to the local budget. An idle
+process can hold up to `flush_every - 1` deposits until its next retry or `stats` read.
+For a `redis.asyncio` client, use `AsyncRedisRetryBudget` from `python_wrap.shared`.
+Async decorators and HTTP transports await the backend. In an async `retrying` loop,
+use `async with attempt` to await the budget, and inspect it with `await budget.astats()`.
+
 !!! tip "One budget per dependency"
     Share a budget between the calls that hit the same service. A budget shared by unrelated services lets a failing one spend the retries the others need.
 
 ## Honouring Retry-After
 
-Servers that answer 429 or 503 often say how long to wait. Pass `delay_from` a synchronous function that maps the exception or rejected result to a number of seconds, or to `None` to fall back to the normal backoff. A number is the exact wait for that attempt (no backoff, no jitter), still capped by `max_delay` and `max_time`.
+Servers that answer 429 or 503 often say how long to wait. Pass `delay_from` a synchronous function that maps the exception or rejected result to a number of seconds, or to `None` to fall back to the normal backoff. A number is the wait for that attempt, not backoff: the hint is a lower bound, and up to 10% jitter is added so callers rejected together do not return at the same instant. A hint of zero waits 50 ms. Use `min_delay` to raise every hinted wait to a floor, and `hint_jitter=0` to get the exact hint. The wait is still capped by `max_delay` and `max_time`, after the jitter is applied.
+
+```python
+from python_wrap import retry, retry_after_header
+
+@retry(delay_from=retry_after_header, hint_jitter=0.1, min_delay=0.05)
+def fetch(): ...
+```
 
 `retry_after_header` reads `.retry_after` or a `Retry-After` header on the object itself or its `.response` (seconds or an HTTP-date). It never raises, so it works with returned responses and `httpx.HTTPStatusError`/`requests.HTTPError` without importing those clients. The example uses a stand-in exception with the same shape:
 
@@ -325,7 +350,7 @@ def request():
 
 with fake_clock() as clock:
     assert request().status_code == 200
-assert clock.sleeps == [7.0]
+assert len(clock.sleeps) == 1 and 7.0 <= clock.sleeps[0] <= 7.7  # hint + up to 10% jitter
 ```
 
 For APIs with a body field, use
@@ -474,7 +499,7 @@ from python_wrap import attempt_history, retry
 from python_wrap.testing import fake_clock
 
 
-@retry(max_attempts=3, delay=1, backoff=2, on=ConnectionError)
+@retry(max_attempts=3, delay=1, backoff=2, jitter=0, on=ConnectionError)
 def fetch() -> None:
     raise ConnectionError("refused")
 
@@ -495,6 +520,16 @@ Sentry breadcrumbs so an error report shows what happened before the failure.
 ## Project-wide defaults
 
 Set `max_attempts`, `delay`, `backoff`, `max_delay`, `jitter`, `max_time`, `log_level` and `budget` once for the whole project with `python_wrap.config.configure(retry={...})`. See [Configuration](../configuration.md).
+
+To restore the 0.4.x timing defaults in a scoped block:
+
+```python
+from python_wrap.config import configured
+
+with configured(retry={"backoff": 1, "jitter": 0, "max_delay": None}):
+    # Decorate functions here to use these defaults.
+    ...
+```
 
 ## Logging
 

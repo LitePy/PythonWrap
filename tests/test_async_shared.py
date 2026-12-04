@@ -150,12 +150,13 @@ def test_shared_bulkhead_with_async_backend_refuses_sync_acquire() -> None:
 
 def test_shared_backends_pick_async_classes_for_an_async_client() -> None:
     from python_wrap.quotas import AsyncRedisWindow
+    from python_wrap.shared import AsyncRedisRetryBudget
 
     shared = SharedBackends(client=AsyncEval(1))
     assert isinstance(shared.breaker(), AsyncRedisBreakerState)
     assert isinstance(shared.lease_backend(), AsyncRedisSemaphore)
     assert isinstance(shared.rate_window("x", 1, 1), AsyncRedisWindow)
-    assert shared.budget_backend("x") is None
+    assert isinstance(shared.budget_backend("x"), AsyncRedisRetryBudget)
 
 
 def test_idempotent_awaits_an_async_result_store(no_threads: None) -> None:

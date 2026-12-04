@@ -110,3 +110,62 @@ def test_async_transport() -> None:
 def test_per_host_rejects_a_single_shared_object() -> None:
     with pytest.raises(ValueError):
         HttpPolicy(breaker=CircuitBreaker(name="x"), per_host=True)
+
+
+def test_per_host_guards_evict_least_recently_used() -> None:
+    policy = HttpPolicy(breaker=True, per_host=True, max_hosts=2)
+    first = policy.guards("a")
+    second = policy.guards("b")
+    assert policy.guards("a") is first
+    policy.guards("c")
+    assert policy.guards("a") is first
+    assert policy.guards("b") is not second
+
+
+def test_http_guard_mappings_use_shared_backends() -> None:
+    from python_wrap.coordination import LocalLease
+    from python_wrap.shared import SharedBackends
+
+    class Client:
+        def eval(self, *args: Any) -> Any:
+            pytest.fail("building a policy must not contact Redis")
+
+    lease = LocalLease()
+    policy = HttpPolicy(
+        limiter={"calls": 3, "period": 10},
+        bulkhead={"max_concurrent": 2},
+        per_host=True,
+        shared=SharedBackends(window=Client(), semaphore=lease),
+    )
+    _, limiter, bulkhead = policy.guards("api.example")
+    assert limiter._backend is not None
+    assert bulkhead._shared is not None
+    assert policy.guards("other.example")[1] is not limiter
+
+
+def test_429_pause_is_visible_to_another_policy() -> None:
+    from python_wrap.errors import RateLimitExceeded
+
+    class Client:
+        def __init__(self) -> None:
+            self.values: dict[str, int] = {}
+            self.reads = 0
+
+        def eval(self, script: str, count: int, key: str, ttl: int) -> int:
+            self.values[key] = max(ttl, self.values.get(key, 0))
+            return 1
+
+        def pttl(self, key: str) -> int:
+            self.reads += 1
+            return self.values.get(key, -2)
+
+    client = Client()
+    response = Resp(429)
+    response.headers["Retry-After"] = "30"
+    assert HttpPolicy(shared=client).call("API.example.", lambda: response) is response
+
+    other = HttpPolicy(shared=client, retry=HttpRetryPolicy(max_retry_after=5))
+    for _ in range(2):
+        with pytest.raises(RateLimitExceeded):
+            other.call("api.example", lambda: pytest.fail("request should pause"))
+    assert client.reads == 3

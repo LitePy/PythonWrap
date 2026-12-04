@@ -129,11 +129,6 @@ EVENT_NAMES: Mapping[str, str] = MappingProxyType(
             "A Cassette recorded one HTTP exchange. function is 'cassette'. "
             "Fields: status (int), key (str, the first 12 characters of the request key)."
         ),
-        "rate_limit.store_error": (
-            "A shared token window could not reach its storage and fell back to a local "
-            "bucket (or raised, with fail_open=False). function is the window name. "
-            "Fields: error (str, the exception class), op (str)."
-        ),
         "backend.error": (
             "A shared backend (breaker state, window, quota, cache store, switch source) "
             "raised. function is the backend name. Fields: backend (str kind), operation "
@@ -144,8 +139,10 @@ EVENT_NAMES: Mapping[str, str] = MappingProxyType(
         ),
         "config.rejected": (
             "A watched policy source could not be read or validated; the current policies "
-            "stay. function is 'policies'. Fields: error (str, the exception class)."
+            "stay. function is 'policies'. Fields: error (str, the exception class), message (str)."
         ),
+        "rate_limit.key_overflow": "An SDK limiter reached its key limit. Fields: limit (int).",
+        "http.host_evicted": "A local host guard was evicted. function is the host policy name.",
         "backend.recovered": (
             "A shared backend answered again after backend.error. Fields: backend (str)."
         ),

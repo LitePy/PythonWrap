@@ -142,6 +142,9 @@ class Bulkhead:
         name: str | None = None,
         backend: Any = None,
         ttl: float = 60,
+        slot_idle: float = 0,
+        on_backend_error: str | None = None,
+        retry_backend_after: float = 1.0,
     ) -> None:
         if isinstance(max_concurrent, bool) or not isinstance(max_concurrent, int):
             raise ValueError(f"max_concurrent must be an integer, got {max_concurrent!r}")
@@ -151,6 +154,8 @@ class Bulkhead:
             raise ValueError(f"max_waiting must be >= 0 or None, got {max_waiting}")
         if timeout is not None and timeout < 0:
             raise ValueError(f"timeout must be >= 0 or None, got {timeout}")
+        if backend is None and slot_idle != 0:
+            raise ValueError("slot_idle requires a shared backend")
         self._shared: Any = None
         if backend is not None:
             if not name:
@@ -164,6 +169,9 @@ class Bulkhead:
                 max_waiting=max_waiting,
                 timeout=timeout,
                 ttl=ttl,
+                slot_idle=slot_idle,
+                on_backend_error=on_backend_error,
+                retry_backend_after=retry_backend_after,
             )
         self.max_concurrent = max_concurrent
         self.max_waiting = max_waiting

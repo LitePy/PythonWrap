@@ -37,8 +37,13 @@ def seconds(value: float | str, *, positive: bool = True) -> float:
     return result
 
 
-def digest(value: Any) -> str:
-    """Pickle digest for names and other values that are stable by construction."""
+def name_digest(value: Any) -> str:
+    """Pickle digest for names only: str or None values fixed in the source code.
+
+    Pickle is not stable for caller values (sets, frozensets, dicts, shared references),
+    so caller-supplied keys must go through `stable_digest`. Output is kept byte-identical
+    to the earlier `digest`, so existing store keys do not move.
+    """
     return hashlib.sha256(pickle.dumps(value, protocol=4)).hexdigest()
 
 
@@ -51,7 +56,8 @@ def _enc(value: Any, out: list[bytes]) -> None:
     elif kind is int:
         out.append(b"i%d;" % value)
     elif kind is float:
-        out.append(b"f" + value.hex().encode() + b";")
+        # -0.0 == 0.0 as arguments, so they must share one key.
+        out.append(b"f" + (0.0 if value == 0 else value).hex().encode() + b";")
     elif kind is str:
         raw = value.encode("utf-8", "surrogatepass")
         out.append(b"s%d:" % len(raw) + raw)
@@ -86,6 +92,30 @@ def _enc(value: Any, out: list[bytes]) -> None:
     elif dataclasses.is_dataclass(value) and not isinstance(value, type):
         out.append(f"C{kind.__module__}.{kind.__qualname__}:".encode())
         _enc({f.name: getattr(value, f.name) for f in dataclasses.fields(value)}, out)
+    # Subclasses of the plain types encode like their base. The class tag on a named
+    # tuple keeps it from colliding with a plain tuple of the same items.
+    elif callable(getattr(value, "__cache_key__", None)):
+        out.append(f"K{kind.__module__}.{kind.__qualname__}:".encode())
+        _enc(value.__cache_key__(), out)
+    elif isinstance(value, tuple) and hasattr(kind, "_fields"):
+        out.append(f"C{kind.__module__}.{kind.__qualname__}:".encode())
+        _enc({name: getattr(value, name) for name in kind._fields}, out)
+    elif isinstance(value, int):
+        out.append(b"i%d;" % int(value))
+    elif isinstance(value, float):
+        _enc(float(value), out)
+    elif isinstance(value, str):
+        _enc(str(value), out)
+    elif isinstance(value, (bytes, bytearray)):
+        _enc(bytes(value), out)
+    elif isinstance(value, tuple):
+        _enc(tuple(value), out)
+    elif isinstance(value, list):
+        _enc(list(value), out)
+    elif isinstance(value, dict):
+        _enc(dict(value), out)
+    elif isinstance(value, (set, frozenset)):
+        _enc(frozenset(value), out)
     else:
         raise TypeError(
             f"a value of type {kind.__qualname__!r} has no stable cache key across "
@@ -102,6 +132,15 @@ def stable_digest(value: Any) -> str:
     out: list[bytes] = []
     _enc(value, out)
     return hashlib.sha256(b"".join(out)).hexdigest()
+
+
+def cache_key_of(value: Any) -> str:
+    """The stable digest a cache or idempotency key uses for ``value``.
+
+    Lets applications check that their argument types have a stable key before they
+    rely on it. Raises `TypeError` for values with no stable form.
+    """
+    return stable_digest(value)
 
 
 def call_key(

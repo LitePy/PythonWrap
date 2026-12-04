@@ -28,7 +28,8 @@ from typing import (
 )
 
 from python_wrap import _core, _fork
-from python_wrap._runtime import digest, stable_digest
+from python_wrap._backend import BackendMonitor
+from python_wrap._runtime import name_digest, stable_digest
 
 __all__ = [
     "CacheInfo",
@@ -541,7 +542,7 @@ _tag_clients: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionar
 _async_tag_clients: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
 _tag_store_owners: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
 _async_tag_store_owners: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
-_tag_registry_lock = threading.RLock()
+_tag_registry_lock = _fork.ForkSafeRLock()
 
 
 def _register_tag_client(
@@ -581,13 +582,95 @@ def _decode(value: Any) -> str:
     return value.decode() if isinstance(value, bytes) else str(value or "")
 
 
+# Set on a client whose MGET failed once (cluster slots, proxies): later reads use GET.
+_NO_MGET = "_python_wrap_no_mget"
+
+
+def _tag_keys(names: list[str]) -> list[str]:
+    return [_TAG_PREFIX + name_digest(n) for n in names]
+
+
+def _remember_no_mget(client: Any) -> None:
+    with contextlib.suppress(AttributeError, TypeError):
+        setattr(client, _NO_MGET, True)
+
+
+def _fetch_values(client: Any, keys: list[str]) -> list[Any]:
+    """Raw values for ``keys``: one MGET when the client has it, else one GET per key."""
+    if getattr(client, "mget", None) is not None and not getattr(client, _NO_MGET, False):
+        try:
+            return list(client.mget(keys))
+        except Exception:  # e.g. MGET across cluster slots: fall back, and remember it
+            values = [client.get(k) for k in keys]
+            _remember_no_mget(client)
+            return values
+    return [client.get(k) for k in keys]
+
+
+async def _fetch_values_async(client: Any, keys: list[str]) -> list[Any]:
+    """`_fetch_values` for ``redis.asyncio`` clients."""
+    if getattr(client, "mget", None) is not None and not getattr(client, _NO_MGET, False):
+        try:
+            return list(await client.mget(keys))
+        except Exception:
+            values = [await client.get(k) for k in keys]
+            _remember_no_mget(client)
+            return values
+    return [await client.get(k) for k in keys]
+
+
+def _token_versions(names: list[str], raw: list[Any]) -> dict[str, str]:
+    return {n: _decode(v) for n, v in zip(names, raw, strict=True)}
+
+
 def _tag_versions(names: list[str], client: Any) -> dict[str, str] | None:
-    """Current token per tag (from Redis when shared); None if the store cannot answer."""
+    """Current token per tag (from Redis when shared); None if the store cannot answer.
+
+    A tag with no version key gets a random token (SET NX, so concurrent creators agree
+    on one): an empty token would revive entries written before a deleted key.
+    """
     if client is None:
-        return {n: f"{_tag_epoch[0]}:{_local_tags.get(n, '')}" for n in names}
+        tokens = {}
+        for n in names:
+            token = _local_tags.get(n)
+            if token is None:
+                token = uuid.uuid4().hex
+                _remember_local(n, token)
+            tokens[n] = token
+        return {n: f"{_tag_epoch[0]}:{tokens[n]}" for n in names}
+    if not names:
+        return {}
+    keys = _tag_keys(names)
     try:
-        return {n: _decode(client.get(_TAG_PREFIX + digest(n))) for n in names}
+        raw = _fetch_values(client, keys)
+        if any(v is None for v in raw):
+            for key, value in zip(keys, raw, strict=True):
+                if value is None:
+                    client.set(key, uuid.uuid4().hex, nx=True)
+            raw = _fetch_values(client, keys)  # read back: the winner's token everywhere
+            if any(v is None for v in raw):
+                return None  # dropped again at once: unknown, so a miss
+        return _token_versions(names, raw)
     except Exception:  # an unknown version must read as a miss, never as a hit
+        return None
+
+
+async def _tag_versions_async(names: list[str], client: Any) -> dict[str, str] | None:
+    """`_tag_versions` for ``redis.asyncio`` clients."""
+    if not names:
+        return {}
+    keys = _tag_keys(names)
+    try:
+        raw = await _fetch_values_async(client, keys)
+        if any(v is None for v in raw):
+            for key, value in zip(keys, raw, strict=True):
+                if value is None:
+                    await client.set(key, uuid.uuid4().hex, nx=True)
+            raw = await _fetch_values_async(client, keys)
+            if any(v is None for v in raw):
+                return None
+        return _token_versions(names, raw)
+    except Exception:
         return None
 
 
@@ -598,27 +681,61 @@ def _remember_local(name: str, token: str) -> None:
     _local_tags[name] = token
 
 
-def invalidate_tags(*names: str, client: Any = None) -> None:
+def _no_shared_store(require_shared: bool, written: int) -> None:
+    if require_shared and written == 0:
+        raise RuntimeError(
+            "invalidate_tags(require_shared=True) wrote no shared store: pass client= "
+            "or invalidate from a process that built a tagged memoize(store=...)"
+        )
+
+
+def invalidate_tags(*names: str, client: Any = None, require_shared: bool = False) -> int:
     """Make every cached entry written with one of these tags miss on its next read.
 
     Each tag gets a new version token: in this process, and in Redis through every
     sync client used by a ``memoize(tags=..., store=RedisStore(...))`` here (and
-    ``client`` when given). One write per tag, no scan. Async clients: `ainvalidate_tags`.
+    ``client`` when given). One write per tag and client, no scan. Every target is
+    tried; the first error is raised after all of them. Returns the number of shared
+    writes made. ``require_shared=True`` raises RuntimeError when that number is 0
+    (a process with no store would otherwise invalidate only itself). Async clients:
+    `ainvalidate_tags`.
     """
+    written = 0
+    first_error: Exception | None = None
     for name in names:
         token = uuid.uuid4().hex
         _remember_local(name, token)
         for target in _tag_client_targets(_tag_clients, _tag_store_owners, client):
-            target.set(_TAG_PREFIX + digest(name), token)
+            try:
+                target.set(_TAG_PREFIX + name_digest(name), token)
+            except Exception as exc:
+                first_error = first_error or exc
+            else:
+                written += 1
+    if first_error is not None:
+        raise first_error
+    _no_shared_store(require_shared, written)
+    return written
 
 
-async def ainvalidate_tags(*names: str, client: Any = None) -> None:
+async def ainvalidate_tags(*names: str, client: Any = None, require_shared: bool = False) -> int:
     """`invalidate_tags` for ``redis.asyncio`` clients (amemoize with AsyncRedisStore)."""
+    written = 0
+    first_error: Exception | None = None
     for name in names:
         token = uuid.uuid4().hex
         _remember_local(name, token)
         for target in _tag_client_targets(_async_tag_clients, _async_tag_store_owners, client):
-            await target.set(_TAG_PREFIX + digest(name), token)
+            try:
+                await target.set(_TAG_PREFIX + name_digest(name), token)
+            except Exception as exc:
+                first_error = first_error or exc
+            else:
+                written += 1
+    if first_error is not None:
+        raise first_error
+    _no_shared_store(require_shared, written)
+    return written
 
 
 @overload
@@ -642,7 +759,7 @@ def memoize(
     logger: _core.LoggerLike = None,
     lock: Any = None,
     lock_ttl: float = 30,
-    lock_wait: float = 5,
+    lock_wait: float | None = 5,
     tags: Callable[..., Any] | None = None,
     ttl_jitter: float = 0.0,
 ) -> Callable[[Callable[P, R]], Memoized[P, R]]: ...
@@ -664,7 +781,7 @@ def memoize(
     logger: _core.LoggerLike = None,
     lock: Any = None,
     lock_ttl: float = 30,
-    lock_wait: float = 5,
+    lock_wait: float | None = 5,
     tags: Callable[..., Any] | None = None,
     ttl_jitter: float = 0.0,
 ) -> Any:
@@ -757,7 +874,7 @@ def memoize(
             compute only if the entry is still absent. Stale refreshes take the same
             lease without waiting, so one process refreshes. Needs ``store``.
         lock_ttl: Seconds the stampede lease lives (renewed while computing).
-        lock_wait: Seconds a process waits for another's computation.
+        lock_wait: Seconds to wait for another process, or None to wait for its lease.
         tags: ``tags(*args, **kwargs)`` returning tag names for the entry; see
             `invalidate_tags`. Each tag costs one store read per hit.
         ttl_jitter: Shorten each entry's ttl by a random share up to this (0 to 1), so
@@ -821,6 +938,11 @@ def memoize(
         raise ValueError("stale_ttl requires ttl")
     stale_s = _ttl_seconds(stale_ttl)
     exc_types = _exception_types(cache_exceptions)
+    if exc_types:
+        from python_wrap.stores import _json_dumps
+
+        if getattr(store, "dumps", None) is _json_dumps:
+            raise TypeError("cache_exceptions requires a codec that can serialize exceptions")
     exc_ttl_s = _ttl_seconds(exception_ttl) if exception_ttl is not None else ttl_s
     if exc_types and ttl_fn is not None and exception_ttl is None:
         raise ValueError("exception_ttl is required when ttl is a callable")
@@ -844,6 +966,7 @@ def memoize(
         if per_instance and fast_n == 0:
             raise TypeError("per_instance=True needs a method (a function taking self)")
         name = _core.qualname(f)
+        lease_monitor = BackendMonitor("lease", name, "allow") if lock_backend is not None else None
 
         def isolate(value: Any) -> Any:
             # Never copy while holding a cache lock: user __deepcopy__ methods may
@@ -977,6 +1100,10 @@ def memoize(
             snapshot = isolate(value) if copy_result and not is_exc else value
             if not is_exc and seconds is not None and seconds <= 0:
                 return snapshot  # not stored, but async waiters still need a private outcome
+            if tags is not None and tv is None:
+                # Versions unknown (store down): an entry without them would never read as
+                # outdated, so it is not stored and the next read recomputes.
+                return snapshot
             keep = seconds
             if seconds is not None and stale_s is not None and not is_exc:
                 keep = seconds + stale_s
@@ -1005,11 +1132,13 @@ def memoize(
             from python_wrap.coordination import Lease
 
             return Lease(
-                f"memo:{digest(name)}:{stable_digest(k)}",
+                f"memo:{name_digest(name)}:{stable_digest(k)}",
                 backend=lock_backend,
                 ttl=lock_ttl,
                 wait=wait,
                 timeout=lock_wait if wait else None,
+                on_backend_error="allow",
+                _monitor=lease_monitor,
             )
 
         def cached_outcome(b: Any, k: Hashable) -> tuple[bool, Any]:
@@ -1023,13 +1152,20 @@ def memoize(
 
         def once_across_processes(b: Any, k: Hashable, run: Callable[[], Any]) -> Any:
             """Run ``run()`` (returns ``(snapshot, result)``) unless another process did."""
-            from python_wrap.coordination import AlreadyRunning
+            from python_wrap.coordination import AlreadyRunning, _held_sync
 
             lease = lease_for(k, True)
             try:
                 lease.__enter__()
             except AlreadyRunning:
-                lease = None  # waited lock_wait: use its result if it landed, else compute
+                found, value = cached_outcome(b, k)
+                if found:
+                    return value, value
+                if _held_sync(lease.backend, lease.key):
+                    lease.timeout = None
+                    lease.__enter__()
+                else:
+                    lease = None
             try:
                 found, value = cached_outcome(b, k)
                 return (value, value) if found else run()
@@ -1042,13 +1178,20 @@ def memoize(
             b: Any, k: Hashable, run: Callable[[], Awaitable[Any]]
         ) -> Any:
             """Async `once_across_processes`; ``run()`` returns the saved result."""
-            from python_wrap.coordination import AlreadyRunning
+            from python_wrap.coordination import AlreadyRunning, _held_async
 
             lease = lease_for(k, True)
             try:
                 await lease.__aenter__()
             except AlreadyRunning:
-                lease = None
+                found, value = cached_outcome(b, k)
+                if found:
+                    return value
+                if await _held_async(lease.backend, lease.key):
+                    lease.timeout = None
+                    await lease.__aenter__()
+                else:
+                    lease = None
             try:
                 found, value = cached_outcome(b, k)
                 return value if found else await run()

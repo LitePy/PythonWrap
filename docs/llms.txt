@@ -215,7 +215,7 @@ Install with `pip install python-wrap` (Python 3.10+, no runtime dependencies). 
 
 - [Performance](https://pythonwrap.readthedocs.io/project/performance/): What does a decorator cost on every call?
 - [Limitations](https://pythonwrap.readthedocs.io/project/limitations/): python-wrap tries to do the obvious thing, and where it cannot, to say so.
-- [Migrating to 0.2](https://pythonwrap.readthedocs.io/project/migration/): Version 0.2 is a rewrite of the internals with a handful of deliberate breaking changes.
+- [Migrating to 0.2](https://pythonwrap.readthedocs.io/project/migration/): with `on_backend_error="allow"` on Redis cache stores and shared token windows.
 - [Migrating to 0.3](https://pythonwrap.readthedocs.io/project/migration-0.3/): 0.3 keeps the existing decorator toolkit and adds production integration helpers.
 - [API stability](https://pythonwrap.readthedocs.io/project/stability/): python-wrap is below 1.0, but it is no longer "anything may change".
 - [Operations runbook](https://pythonwrap.readthedocs.io/project/operations/): How to watch python-wrap in production, what to do when something looks stuck, and how stored state behaves across upgrades.

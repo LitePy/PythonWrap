@@ -91,6 +91,8 @@ assert tick() + tick() == 2   # the second call waits about 20 ms
 
 `key=` receives the call's arguments (including `self` for methods) and returns a hashable bucket key. Each key gets its own limit.
 
+A bucket key must be made of plain values the encoder accepts: `None`, `bool`, `int`, `float`, `str`, `bytes`, `tuple`, `list`, `dict`, `set`, `frozenset`, enums, dataclasses, named tuples, `datetime`, `decimal`, `uuid`, paths, and objects with a `__cache_key__()` method. Sets, frozensets and dicts are keyed by content, so every process gets the same window for `frozenset({"a", "b"})` whatever its hash seed. Other objects raise `TypeError` when the limit is first used; return a plain key from `key=` instead. Unkeyed limits are unaffected.
+
 ```python
 from python_wrap import RateLimitExceeded, rate_limit
 

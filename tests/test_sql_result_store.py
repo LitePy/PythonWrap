@@ -146,10 +146,88 @@ def test_validation() -> None:
         SqlResultStore.ddl("oracle")
     with pytest.raises(TypeError):
         idempotent(connection=lambda: None)
-    store = SqlResultStore(object())
-    with pytest.raises(TypeError):
-
-        @idempotent(store=store, connection=lambda: None)
-        async def nope() -> None: ...
-
     assert "NVARCHAR(MAX)" in SqlResultStore.ddl("mssql")[0]
+
+
+def test_failed_call_removes_its_claim_even_if_caller_commits(engine: Any) -> None:
+    with engine.begin() as conn:
+        calls = 0
+
+        @idempotent(store=SqlResultStore(engine), connection=lambda: conn)
+        def run() -> int:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise ValueError("failed")
+            return calls
+
+        with pytest.raises(ValueError, match="failed"):
+            run()
+
+    with engine.begin() as conn:
+        assert run() == 2
+        assert run() == 2
+
+
+@pytest.mark.asyncio
+async def test_async_sql_result_store_and_transaction(tmp_path: Path) -> None:
+    pytest.importorskip("aiosqlite")
+    pytest.importorskip("greenlet")
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    db = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'async.db'}")
+    store = SqlResultStore(db)
+    try:
+        async with db.begin() as conn:
+            for statement in store.ddl("sqlite"):
+                await conn.exec_driver_sql(statement)
+
+        calls = 0
+
+        @idempotent(store=store)
+        async def plain() -> int:
+            nonlocal calls
+            calls += 1
+            return calls
+
+        assert await plain() == await plain() == 1
+
+        async with db.begin() as conn:
+
+            @idempotent(store=store, connection=lambda: conn)
+            async def transaction() -> int:
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    raise ValueError("retry me")
+                return calls
+
+            with pytest.raises(ValueError, match="retry me"):
+                await transaction()
+            assert await transaction() == await transaction() == 3
+    finally:
+        await db.dispose()
+
+
+def test_database_clock_and_sequential_layout(engine: Any) -> None:
+    store = SqlResultStore(engine, "sequential_idem", clock="database")
+    with engine.begin() as conn:
+        for statement in store.ddl("sqlite", store.table, layout="sequential"):
+            conn.exec_driver_sql(statement)
+    with fake_clock() as clock:
+        store.set("a", ("result",), 60)
+        clock.advance(120)
+        assert store.get("a") == ("result",)
+        assert store.purge_expired() == 0
+    assert store.delete("a")
+
+
+def test_transactional_idempotency_rejects_autocommit(engine: Any) -> None:
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+
+        @idempotent(store=SqlResultStore(engine), connection=lambda: conn)
+        def work() -> None:
+            pytest.fail("autocommit work ran")
+
+        with pytest.raises(RuntimeError, match="transactional connection"):
+            work()

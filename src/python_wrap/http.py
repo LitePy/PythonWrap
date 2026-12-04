@@ -1,5 +1,7 @@
 """HTTP client integration: retry policy, httpx transports, requests adapter, generic decorator.
 
+Provisional: may change in a minor release; target 0.5.0.
+
 Everything here is duck-typed or imports its third-party library lazily, so
 ``python_wrap`` keeps zero runtime dependencies. The decision logic lives in two pure
 helpers, `should_retry` and `retry_delay`, which every integration shares.
@@ -12,17 +14,23 @@ retryable status nor on a transport error, because the server may already have a
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import importlib
 import logging
-import threading
+import math
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from python_wrap import _core
+from python_wrap import _core, _fork
+from python_wrap._backend import BackendMonitor
+from python_wrap._runtime import name_digest
+from python_wrap._scripts import Script
 from python_wrap.deadline import remaining as _deadline_remaining
 from python_wrap.retry import RetryBudget, _compute_delay, http_status, retry, retry_after_header
+from python_wrap.shared import _async_redis_client
 
 __all__ = [
     "IDEMPOTENT_METHODS",
@@ -78,9 +86,13 @@ class HttpRetryPolicy:
         retry_on: Exception types treated as transport failures.
         retry_on_names: Class names matched along an exception's MRO, so httpx, requests
             and aiohttp errors are recognised without importing those libraries.
-        respect_retry_after: Use a ``Retry-After`` header as the exact wait.
+        respect_retry_after: Use a ``Retry-After`` header as the wait.
         max_retry_after: A ``Retry-After`` larger than this means "do not retry": the
             response is returned (or the error raised) instead.
+        hint_jitter: Proportional jitter added to a ``Retry-After`` wait
+            (``base * (1 + uniform(0, hint_jitter))``); the header stays a lower bound.
+            ``0`` makes it exact. Finite and >= 0.
+        min_delay: Minimum for a ``Retry-After`` wait, in seconds. Finite and >= 0.
         budget: Optional shared `RetryBudget`; when it refuses, retrying stops.
         idempotency_header: A request carrying this header may be retried whatever its
             method.
@@ -102,7 +114,7 @@ class HttpRetryPolicy:
     delay: float = 0.5
     backoff: float = 2.0
     max_delay: float = 30.0
-    jitter: float | str = 0.0
+    jitter: float | str = "equal"
     statuses: frozenset[int] = RETRYABLE_STATUSES
     methods: frozenset[str] = IDEMPOTENT_METHODS
     retry_on: tuple[type[BaseException], ...] = (ConnectionError, TimeoutError, OSError)
@@ -111,6 +123,8 @@ class HttpRetryPolicy:
     max_retry_after: float = 60.0
     budget: RetryBudget | None = field(default=None, compare=False)
     idempotency_header: str | None = "Idempotency-Key"
+    hint_jitter: float | None = None
+    min_delay: float = 0.0
 
     def __post_init__(self) -> None:
         if self.max_attempts < 1:
@@ -129,6 +143,9 @@ class HttpRetryPolicy:
             raise ValueError(f"jitter must be >= 0, 'full' or 'equal', got {self.jitter!r}")
         if not self.max_retry_after >= 0:
             raise ValueError(f"max_retry_after must be >= 0, got {self.max_retry_after!r}")
+        from python_wrap.retry import _validate_hint_options
+
+        _validate_hint_options(self.hint_jitter, self.min_delay)
         if self.budget is not None and not isinstance(self.budget, RetryBudget):
             raise TypeError("budget must be a RetryBudget or None")
         object.__setattr__(self, "statuses", frozenset(self.statuses))
@@ -241,7 +258,11 @@ def retry_delay(
     if policy.respect_retry_after:
         hinted = retry_after_header(response_or_exc)
         if hinted is not None:
-            return None if hinted > policy.max_retry_after else hinted
+            if hinted > policy.max_retry_after:
+                return None
+            from python_wrap.retry import _hinted
+
+            return _hinted(hinted, policy.max_retry_after, policy.hint_jitter, policy.min_delay)
     return _compute_delay(
         max(attempt, 1), policy.delay, policy.backoff, policy.max_delay, policy.jitter
     )
@@ -255,42 +276,70 @@ class _Run:
         self.method = str(method).upper()
         self.headers = headers
         self.name = f"http {self.method} {host}".rstrip()
-        if policy.budget is not None:
-            policy.budget.deposit()
 
-    def next_delay(
+    def start(self) -> None:
+        if self.policy.budget is not None:
+            self.policy.budget.deposit()
+
+    async def astart(self) -> None:
+        if self.policy.budget is not None:
+            await self.policy.budget.adeposit()
+
+    def _planned_delay(
         self, attempt: int, response: Any = None, exc: BaseException | None = None
-    ) -> float | None:
+    ) -> tuple[float | None, dict[str, Any]]:
         """The wait before the next attempt, or `None` to stop (response/exception stands)."""
         policy = self.policy
         subject = exc if exc is not None else response
         status = _status_of(response) if exc is None else None
-        if not should_retry(self.method, self.headers, status, exc, policy):
-            return None
         fields: dict[str, Any] = {"attempts": attempt, "exception": exc, "status": status}
+        if not should_retry(self.method, self.headers, status, exc, policy):
+            return None, fields
         if attempt >= policy.max_attempts:
             _core.emit("retry.gave_up", self.name, **fields)
-            return None
+            return None, fields
         wait = retry_delay(subject, attempt, policy)
         if wait is None:
             _core.emit("retry.gave_up", self.name, **fields)
-            return None
+            return None, fields
         left = _deadline_remaining()
         if left is not None and wait >= left:
             _core.emit("retry.gave_up", self.name, **fields)
-            return None
-        if policy.budget is not None and not policy.budget.try_withdraw():
+            return None, fields
+        return wait, fields
+
+    def next_delay(
+        self, attempt: int, response: Any = None, exc: BaseException | None = None
+    ) -> float | None:
+        wait, fields = self._planned_delay(attempt, response, exc)
+        budget = self.policy.budget
+        denied = wait is not None and budget is not None and not budget.try_withdraw()
+        return self._record_delay(wait, fields, denied)
+
+    async def anext_delay(
+        self, attempt: int, response: Any = None, exc: BaseException | None = None
+    ) -> float | None:
+        wait, fields = self._planned_delay(attempt, response, exc)
+        budget = self.policy.budget
+        denied = wait is not None and budget is not None and not await budget.atry_withdraw()
+        return self._record_delay(wait, fields, denied)
+
+    def _record_delay(
+        self, wait: float | None, fields: dict[str, Any], denied: bool
+    ) -> float | None:
+        if denied:
             _core.emit("retry.budget_exhausted", self.name, **fields)
             _core.emit("retry.gave_up", self.name, **fields)
             return None
-        _core.emit(
-            "retry.attempt_failed",
-            self.name,
-            attempt=attempt,
-            exception=exc,
-            status=status,
-            next_delay=wait,
-        )
+        if wait is not None:
+            _core.emit(
+                "retry.attempt_failed",
+                self.name,
+                attempt=fields["attempts"],
+                exception=fields["exception"],
+                status=fields["status"],
+                next_delay=wait,
+            )
         return wait
 
     def succeeded(self, attempt: int) -> None:
@@ -306,17 +355,31 @@ class _ServerError(Exception):
         self.response = response
 
 
+def _pause_key(host: str) -> str:
+    return "python-wrap:http-pause:" + name_digest(host)
+
+
+_EXTEND_PAUSE = """
+local ttl = tonumber(ARGV[1])
+if redis.call('PTTL', KEYS[1]) < ttl then
+    redis.call('SET', KEYS[1], '1', 'PX', ttl)
+end
+return 1
+"""
+_EXTEND_PAUSE_SCRIPT = Script(_EXTEND_PAUSE)
+
+
 @dataclass(frozen=True)
 class HttpPolicy:
     """Retries plus a circuit breaker, rate limiter, bulkhead and timeouts for HTTP calls.
 
     Attributes:
-        retry: The `HttpRetryPolicy` (method safety, backoff, ``Retry-After``).
+        retry: The `HttpRetryPolicy` (method safety, backoff, ``Retry-After``). A 429 with
+            ``Retry-After`` pauses later calls to that host.
         breaker: ``True`` (5 failures, 30 s), a `CircuitBreaker`, or with ``per_host`` a
             factory ``name -> CircuitBreaker``. 5xx responses and transport errors count
             as failures; 4xx responses never do.
         limiter: A `RateLimiter`, or with ``per_host`` a factory ``name -> RateLimiter``.
-            A 429 ``Retry-After`` pauses later calls to that host instead of failing them.
         bulkhead: A `Bulkhead`, or with ``per_host`` a factory ``name -> Bulkhead``.
         connect_timeout: Used when the caller set no connect timeout.
         read_timeout: Used when the caller set no read timeout.
@@ -346,13 +409,24 @@ class HttpPolicy:
     per_host: bool = False
     shared: Any = None
     propagate: bool = False
-    _hosts: dict[str, tuple[Any, Any, Any]] = field(
-        default_factory=dict, init=False, repr=False, compare=False
+    max_hosts: int = 1000
+    _hosts: OrderedDict[str, tuple[Any, Any, Any]] = field(
+        default_factory=OrderedDict, init=False, repr=False, compare=False
     )
-    _blocked: dict[str, float] = field(default_factory=dict, init=False, repr=False, compare=False)
-    _lock: Any = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
+    _blocked: OrderedDict[str, float] = field(
+        default_factory=OrderedDict, init=False, repr=False, compare=False
+    )
+    _pause_monitor: BackendMonitor = field(
+        default_factory=lambda: BackendMonitor("http", "pause", "allow", register=False),
+        init=False,
+        repr=False,
+        compare=False,
+    )
+    _lock: Any = field(default_factory=_fork.ForkSafeLock, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        if type(self.max_hosts) is not int or self.max_hosts < 1:
+            raise ValueError("max_hosts must be a positive integer")
         for name in ("connect_timeout", "read_timeout"):
             value = getattr(self, name)
             if value is not None and not value > 0:
@@ -360,6 +434,17 @@ class HttpPolicy:
         for name in ("limiter", "bulkhead"):
             if getattr(self, name) is True:
                 raise ValueError(f"{name}=True is not allowed: pass the object or a factory")
+        for kind, required in (
+            ("limiter", {"calls", "period"}),
+            ("bulkhead", {"max_concurrent"}),
+        ):
+            options = getattr(self, kind)
+            if isinstance(options, Mapping):
+                if options.keys() != required:
+                    raise ValueError(
+                        f"{kind} mapping requires exactly {', '.join(sorted(required))}"
+                    )
+                object.__setattr__(self, kind, dict(options))
         if self.per_host:
             from python_wrap.bulkhead import Bulkhead
             from python_wrap.circuit import CircuitBreaker
@@ -375,6 +460,18 @@ class HttpPolicy:
 
     # -- per-host state ----------------------------------------------------------------
     def _build(self, kind: str, value: Any, name: str) -> Any:
+        if isinstance(value, Mapping) and kind in ("limiter", "bulkhead"):
+            from python_wrap.bulkhead import Bulkhead
+            from python_wrap.concurrency import RateLimiter
+            from python_wrap.shared import resolve_shared
+
+            sb = resolve_shared(self.shared)
+            if kind == "bulkhead":
+                lease = None if sb is None else sb.lease_backend()
+                return Bulkhead(value["max_concurrent"], name=name, backend=lease)
+            calls, period = value["calls"], value["period"]
+            window = None if sb is None else sb.rate_window(name, calls, period)
+            return RateLimiter(calls, period, name=name, backend=window)
         if value is None or (not callable(value) and value is not True):
             return value
         if value is True:  # only the breaker has a default
@@ -408,15 +505,24 @@ class HttpPolicy:
                     for kind in ("breaker", "limiter", "bulkhead")
                 )
                 self._hosts[key] = found
-            return found
+                if len(self._hosts) > self.max_hosts:
+                    evicted, _ = self._hosts.popitem(last=False)
+                else:
+                    evicted = None
+            else:
+                self._hosts.move_to_end(key)
+                evicted = None
+        if evicted is not None:
+            _core.emit("http.host_evicted", f"http:{evicted}")
+        return found
 
     # -- helpers shared by the sync and async paths ------------------------------------
     def _blocked_wait(self, host: str) -> float:
         with self._lock:
-            until = self._blocked.get(host, 0.0)
-        wait = until - _core.monotonic()
-        if wait <= 0:
-            return 0.0
+            wait = self._blocked.get(host, 0.0) - _core.monotonic()
+            if wait <= 0:
+                self._blocked.pop(host, None)
+                return 0.0
         left = _deadline_remaining()
         if wait > self.retry.max_retry_after or (left is not None and wait >= left):
             from python_wrap.errors import RateLimitExceeded
@@ -424,13 +530,74 @@ class HttpPolicy:
             raise RateLimitExceeded(f"{host} asked clients to wait {wait:.1f}s", retry_after=wait)
         return wait
 
-    def _note(self, host: str, response: Any) -> None:
-        if self.limiter is None or _status_of(response) != 429:
+    def _pause_client(self) -> Any:
+        from python_wrap.shared import resolve_shared
+
+        shared = resolve_shared(self.shared)
+        return None if shared is None else shared.client
+
+    def _remember_pause(self, host: str, seconds: float) -> None:
+        if seconds <= 0:
             return
-        hinted = retry_after_header(response)
+        with self._lock:
+            until = _core.monotonic() + seconds
+            self._blocked[host] = max(until, self._blocked.get(host, 0.0))
+            self._blocked.move_to_end(host)
+            if len(self._blocked) > self.max_hosts:
+                self._blocked.popitem(last=False)
+
+    def _read_pause(self, host: str) -> None:
+        client = self._pause_client()
+        if client is not None:
+            millis = self._pause_monitor.call(
+                "pttl", lambda: client.pttl(_pause_key(host)), lambda: 0
+            )
+            self._remember_pause(host, millis / 1000)
+
+    async def _aread_pause(self, host: str) -> None:
+        client = self._pause_client()
+        if client is None:
+            return
+        if not _async_redis_client(client):
+            await asyncio.to_thread(self._read_pause, host)
+        else:
+            millis = await self._pause_monitor.acall(
+                "pttl", lambda: client.pttl(_pause_key(host)), lambda: 0
+            )
+            self._remember_pause(host, millis / 1000)
+
+    def _note(self, host: str, response: Any) -> None:
+        hinted = retry_after_header(response) if _status_of(response) == 429 else None
         if hinted:
-            with self._lock:
-                self._blocked[host] = _core.monotonic() + hinted
+            self._remember_pause(host, hinted)
+            client = self._pause_client()
+            if client is not None:
+                self._pause_monitor.call(
+                    "set",
+                    lambda: _EXTEND_PAUSE_SCRIPT.run(
+                        client, 1, _pause_key(host), math.ceil(hinted * 1000)
+                    ),
+                    lambda: None,
+                )
+
+    async def _anote(self, host: str, response: Any) -> None:
+        hinted = retry_after_header(response) if _status_of(response) == 429 else None
+        if not hinted:
+            return
+        client = self._pause_client()
+        if client is None:
+            self._remember_pause(host, hinted)
+        elif not _async_redis_client(client):
+            await asyncio.to_thread(self._note, host, response)
+        else:
+            self._remember_pause(host, hinted)
+            await self._pause_monitor.acall(
+                "set",
+                lambda: _EXTEND_PAUSE_SCRIPT.arun(
+                    client, 1, _pause_key(host), math.ceil(hinted * 1000)
+                ),
+                lambda: None,
+            )
 
     def _request_headers(self, headers: Any) -> None:
         """Add the request id and the remaining deadline to an outgoing header mapping."""
@@ -475,11 +642,12 @@ class HttpPolicy:
 
     def call(self, host: str, send: Callable[[], Any]) -> Any:
         """One attempt through the guards: limiter, bulkhead, breaker, then ``send()``."""
+        host = host.lower().rstrip(".")
         breaker, limiter, bulkhead = self.guards(host)
-        if limiter is not None:
-            wait = self._blocked_wait(host)
-            if wait:
-                _core.sleep(wait)
+        self._read_pause(host)
+        wait = self._blocked_wait(host)
+        if wait:
+            _core.sleep(wait)
 
         def counted() -> Any:
             response = send()
@@ -502,11 +670,12 @@ class HttpPolicy:
 
     async def acall(self, host: str, send: Callable[[], Awaitable[Any]]) -> Any:
         """`call` for coroutines."""
+        host = host.lower().rstrip(".")
         breaker, limiter, bulkhead = self.guards(host)
-        if limiter is not None:
-            wait = self._blocked_wait(host)
-            if wait:
-                await _core.async_sleep(wait)
+        await self._aread_pause(host)
+        wait = self._blocked_wait(host)
+        if wait:
+            await _core.async_sleep(wait)
 
         async def counted() -> Any:
             response = await send()
@@ -524,7 +693,7 @@ class HttpPolicy:
                 response = await breaker.call(counted) if breaker is not None else await counted()
         except _ServerError as exc:
             response = exc.response
-        self._note(host, response)
+        await self._anote(host, response)
         return response
 
 
@@ -599,6 +768,7 @@ class PolicyTransport:
         full = self._full
         host = _host(request.url)
         run = _Run(full.retry, request.method, request.headers, host)
+        run.start()
         attempt = 0
         while True:
             attempt += 1
@@ -690,17 +860,18 @@ class AsyncPolicyTransport:
         full = self._full
         host = _host(request.url)
         run = _Run(full.retry, request.method, request.headers, host)
+        await run.astart()
         attempt = 0
         while True:
             attempt += 1
             try:
                 response = await full.acall(host, lambda: self._send(request))
             except Exception as exc:
-                wait = run.next_delay(attempt, exc=exc)
+                wait = await run.anext_delay(attempt, exc=exc)
                 if wait is None:
                     raise
             else:
-                wait = run.next_delay(attempt, response=response)
+                wait = await run.anext_delay(attempt, response=response)
                 if wait is None:
                     run.succeeded(attempt)
                     return response
@@ -797,6 +968,7 @@ def mount_policy(
             full = self.http_policy
             host = _host(request.url)
             run = _Run(full.retry, request.method, request.headers, host)
+            run.start()
 
             def once() -> Any:
                 full_timeout = full.requests_timeout(kwargs.get("timeout"))

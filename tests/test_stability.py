@@ -8,6 +8,7 @@ it is never a test to "fix" by editing the expectation alone.
 from __future__ import annotations
 
 import inspect
+import re
 
 import pytest
 
@@ -106,14 +107,15 @@ VENDOR_DIGEST = "98242f0de98f3332ccf563035651e25696c901eec30632b7f3b471248c62de4
 def test_shared_backend_key_formats_are_frozen():
     from types import SimpleNamespace
 
-    from python_wrap._runtime import digest
+    from python_wrap._runtime import name_digest
     from python_wrap.caching import _TAG_PREFIX
     from python_wrap.coordination import RedisLock
+    from python_wrap.http import _pause_key
     from python_wrap.idempotency import SqlResultStore
     from python_wrap.shared import RedisBreakerState, RedisRetryBudget
     from python_wrap.stores import KEY_FORMAT
 
-    assert digest("vendor") == VENDOR_DIGEST
+    assert name_digest("vendor") == VENDOR_DIGEST
     breaker = SimpleNamespace(
         name="vendor", failure_threshold=5, window=None, recovery_timeout=30,
         half_open_max_calls=1, success_threshold=1,
@@ -125,7 +127,52 @@ def test_shared_backend_key_formats_are_frozen():
     assert RedisRetryBudget(None, "vendor").key == f"python-wrap:budget:{{{VENDOR_DIGEST}}}"
     assert RedisLock(None).prefix == "python-wrap:lease:"
     assert _TAG_PREFIX == "python-wrap:tag:"
+    assert _pause_key("vendor") == f"python-wrap:http-pause:{VENDOR_DIGEST}"
     assert KEY_FORMAT == "k2:"
     table = SqlResultStore.ddl("postgresql")[0]
     for column in ("idem_key", "status", "owner", "result", "expires_at"):
         assert column in table
+
+
+_LIVE_TEST_FILES = ("tests/test_redis_backends.py", "tests/test_redis_scripts_live.py")
+
+
+def _module_lua_scripts() -> list[str]:
+    """Names of module-level triple-quoted Lua scripts (``redis.call`` in the body)."""
+    import re
+    from pathlib import Path
+
+    src = Path(python_wrap.__file__).parent
+    pattern = re.compile(r'^([A-Za-z_]\w*) = """(.*?)"""', re.MULTILINE | re.DOTALL)
+    names: list[str] = []
+    for path in sorted(src.glob("*.py")):
+        for match in pattern.finditer(path.read_text(encoding="utf-8")):
+            if "redis.call(" in match.group(2):
+                names.append(match.group(1))
+    return names
+
+
+def test_every_lua_script_has_a_live_test():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    live = "\n".join((root / name).read_text(encoding="utf-8") for name in _LIVE_TEST_FILES)
+    scripts = _module_lua_scripts()
+    # The known scripts must all be found; a silent miss would hide a new one.
+    for known in ("_BREAKER", "_BUDGET", "_WINDOW", "_LEASE", "_LUA_STEP", "_REDIS_ADD"):
+        assert known in scripts, known
+    missing = [name for name in scripts if not re.search(rf"\b{name}\b", live)]
+    assert not missing, f"Lua scripts without a live test: {missing}"
+
+
+def test_keyed_window_store_key_is_frozen():
+    from python_wrap.quotas import RedisWindow
+
+    class _Client:
+        def eval(self, *args):
+            self.key = args[2]
+            return 0
+
+    client = _Client()
+    RedisWindow(client, "pw:win", calls=5, period=1).acquire(frozenset({"a", "b"}))
+    assert client.key == ("pw:win:75bb2033dc5d38d46d856f13e0fe05fcc2dc000fc4609519abe47786f5ffa438")

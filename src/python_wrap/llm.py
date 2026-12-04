@@ -58,7 +58,8 @@ from types import MappingProxyType, TracebackType
 from typing import TYPE_CHECKING, Any, Literal, ParamSpec, Protocol, TypeVar, cast, overload
 
 from python_wrap import _core, _fork
-from python_wrap._runtime import digest
+from python_wrap._runtime import stable_digest
+from python_wrap._scripts import Script
 from python_wrap.circuit import CircuitBreaker
 from python_wrap.errors import CircuitOpenError, PythonWrapError, RateLimitExceeded, TimeoutExpired
 from python_wrap.retry import RetryBudget, retry, retry_after_header
@@ -581,6 +582,12 @@ def _count(raw: Any, *names: str) -> int | None:
     return None
 
 
+def _langchain_message(response: Any) -> Any:
+    if isinstance(response, Mapping) and {"raw", "parsed", "parsing_error"} <= response.keys():
+        return response["raw"]
+    return response
+
+
 def read_usage(response: Any) -> Usage | None:
     """Read token usage from a provider response without importing its SDK.
 
@@ -608,6 +615,7 @@ def read_usage(response: Any) -> Usage | None:
         return response
     raw = _field(response, "usage")
     if raw is None:
+        response = _langchain_message(response)
         raw = _field(response, "usage_metadata")  # LangChain AIMessage
         if raw is None:
             return None
@@ -747,6 +755,7 @@ if tonumber(ARGV[3])>0 and redis.call('PTTL',KEYS[1])<0 then
  redis.call('PEXPIRE',KEYS[1],ARGV[3]) end
 return {t, tostring(u)}
 """
+_REDIS_ADD_SCRIPT = Script(_REDIS_ADD)
 
 
 class RedisBudgetBackend:
@@ -772,7 +781,7 @@ class RedisBudgetBackend:
 
     def add(self, key: str, tokens: int, usd: float, ttl: float | None) -> tuple[int, float]:
         millis = 0 if ttl is None else max(1, math.ceil(ttl * 1000))
-        result = self.client.eval(_REDIS_ADD, 1, self._key(key), tokens, repr(usd), millis)
+        result = _REDIS_ADD_SCRIPT.run(self.client, 1, self._key(key), tokens, repr(usd), millis)
         return int(result[0]), float(result[1])
 
     def get(self, key: str) -> tuple[int, float]:
@@ -959,7 +968,7 @@ class Budget:
             if key is _MISSING:
                 assert self.key is not None
                 key = self.key(*args, **kwargs)
-            return self._qualify(f"key:{digest(key)}")
+            return self._qualify(f"key:{stable_digest(key)}")
         run = _RUNS.get().get(self._id)
         if run is None:
             raise RuntimeError(
@@ -1810,7 +1819,9 @@ def llm_cache(
             if request.get("stream") is True:
                 return None
             request = {k: v for k, v in request.items() if k not in skip}
-            exact = prefix + (digest(key(*args, **kwargs)) if key is not None else _hash(request))
+            exact = prefix + (
+                stable_digest(key(*args, **kwargs)) if key is not None else _hash(request)
+            )
             group = _hash({k: v for k, v in request.items() if k not in _PROMPT_FIELDS})
             return exact, group, _prompt_text(request)
 

@@ -63,6 +63,7 @@ Changelog = "https://github.com/LitePy/PythonWrap/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 core-test = [
+    "tomli>=2; python_version < '3.11'",
     "pytest>=9.2.0",
     "pytest-cov>=6.0",
     "pytest-asyncio>=1.4.1.post1",

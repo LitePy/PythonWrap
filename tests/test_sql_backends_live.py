@@ -103,6 +103,34 @@ def test_lease_and_single_instance_on_real_backend(lock_backend):
     assert job() == "done" and runs == [1]
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX fork only")
+def test_sql_lock_backend_rebinds_after_fork(lock_backend):
+    import gc
+    import multiprocessing
+
+    backend, _ = lock_backend
+    key = f"fork-{uuid.uuid4().hex}"
+    assert backend.acquire(key, "parent", 30)
+
+    def use_in_child():
+        assert not backend.acquire(key, "child", 30)
+        gc.collect()
+        assert backend.acquire(key + "-child", "child", 30)
+        assert backend.release(key + "-child", "child")
+
+    child = multiprocessing.get_context("fork").Process(target=use_in_child)
+    child.start()
+    try:
+        child.join(timeout=10)
+        assert child.exitcode == 0
+    finally:
+        if child.is_alive():
+            child.kill()
+            child.join(timeout=5)
+        child.close()
+        assert backend.release(key, "parent")
+
+
 def test_postgres_errors_are_classified(pg_engine):
     sqlalchemy = pytest.importorskip("sqlalchemy")
     table = f"pw_live_{uuid.uuid4().hex[:8]}"
@@ -154,24 +182,35 @@ def test_sqlserver_errors_are_classified(mssql_engine):
             conn.exec_driver_sql(f"DROP TABLE {table}")
 
 
-@pytest.fixture(params=["postgres", "mssql"])
-def result_table(request: Any) -> Iterator[tuple[Any, str]]:
-    engine = request.getfixturevalue("pg_engine" if request.param == "postgres" else "mssql_engine")
+@pytest.fixture(
+    params=[
+        ("postgres", "hash"),
+        ("mssql", "hash"),
+        ("postgres", "sequential"),
+        ("mssql", "sequential"),
+    ],
+    ids=["postgres-hash", "mssql-hash", "postgres-sequential", "mssql-sequential"],
+)
+def result_table(request: Any) -> Iterator[tuple[Any, str, str]]:
+    backend, layout = request.param
+    engine = request.getfixturevalue("pg_engine" if backend == "postgres" else "mssql_engine")
     table = f"pw_idem_{uuid.uuid4().hex[:8]}"
-    dialect = "postgresql" if request.param == "postgres" else "mssql"
+    dialect = "postgresql" if backend == "postgres" else "mssql"
     with engine.begin() as conn:
-        for statement in SqlResultStore.ddl(dialect, table):
+        for statement in SqlResultStore.ddl(dialect, table, layout=layout):
             conn.exec_driver_sql(statement)
         conn.exec_driver_sql(f"CREATE TABLE {table}_orders (id int)")
-    yield engine, table
+    yield engine, table, layout
     with engine.begin() as conn:
         conn.exec_driver_sql(f"DROP TABLE {table}")
         conn.exec_driver_sql(f"DROP TABLE {table}_orders")
 
 
 def test_sql_result_store_key_commits_with_the_write(result_table):
-    engine, table = result_table
-    store = SqlResultStore(engine, table)
+    engine, table, layout = result_table
+    store = SqlResultStore(
+        engine, table, clock="database" if layout == "sequential" else "application"
+    )
     store.set("plain", ({"n": 1},), 60)
     assert store.get("plain") == ({"n": 1},)
     current = {}
@@ -193,3 +232,72 @@ def test_sql_result_store_key_commits_with_the_write(result_table):
     with engine.connect() as conn:
         assert conn.exec_driver_sql(f"SELECT COUNT(*) FROM {table}_orders").scalar() == 1
     assert store.purge_expired() == 0
+
+
+def test_concurrent_duplicate_returns_committed_result(result_table):
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError
+    from threading import Event
+
+    engine, table, _ = result_table
+    store = SqlResultStore(engine, table)
+    entered = Event()
+    calls = []
+
+    def invoke(conn):
+        @idempotent(key="concurrent", store=store, connection=lambda: conn)
+        def work():
+            calls.append(1)
+            return {"calls": len(calls)}
+
+        return work()
+
+    def follow():
+        with engine.begin() as conn:
+            entered.set()
+            return invoke(conn)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with engine.begin() as first:
+            assert invoke(first) == {"calls": 1}
+            duplicate = pool.submit(follow)
+            assert entered.wait(5)
+            with pytest.raises(TimeoutError):
+                duplicate.result(timeout=0.1)
+        assert duplicate.result(timeout=20) == {"calls": 1}
+    assert calls == [1]
+
+
+@pytest.mark.asyncio
+async def test_async_postgres_result_store_uses_database_clock(pg_engine, monkeypatch):
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from python_wrap import _core
+
+    engine = create_async_engine(pg_engine.url)
+    table = f"pw_idem_async_{uuid.uuid4().hex[:8]}"
+    store = SqlResultStore(engine, table, clock="database")
+    calls = []
+    try:
+        async with engine.begin() as conn:
+            for statement in store.ddl("postgresql", table, layout="sequential"):
+                await conn.exec_driver_sql(statement)
+
+        def transaction(connection):
+            @idempotent(key="async", ttl=60, store=store, connection=lambda: connection)
+            async def work():
+                calls.append(1)
+                return len(calls)
+
+            return work()
+
+        async with engine.begin() as conn:
+            assert await transaction(conn) == 1
+        monkeypatch.setattr(_core, "wall_time", lambda: 10**12)
+        async with engine.begin() as conn:
+            assert await transaction(conn) == 1
+            assert (await conn.exec_driver_sql(f"SELECT COUNT(*) FROM {table}")).scalar() == 1
+        assert calls == [1]
+    finally:
+        async with engine.begin() as conn:
+            await conn.exec_driver_sql(f"DROP TABLE IF EXISTS {table}")
+        await engine.dispose()

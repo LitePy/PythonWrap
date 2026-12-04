@@ -31,7 +31,7 @@ class FakeTask:
 
 @pytest.mark.parametrize(("retries", "expected"), [(0, 5), (1, 10), (2, 20), (3, 40), (9, 600)])
 def test_exponential_schedule_by_celery_retry_count(retries, expected):
-    assert retry_countdown(FakeTask(retries)) == expected
+    assert expected / 2 <= retry_countdown(FakeTask(retries)) <= expected
 
 
 def test_explicit_delays_repeat_the_last_entry():
@@ -48,7 +48,27 @@ def test_waits_requested_by_the_failure_win_and_are_capped():
     http_error.response = response  # type: ignore[attr-defined]
     assert retry_countdown(task, http_error) == 120
     assert retry_countdown(task, http_error, max_delay=60) == 60
-    assert retry_countdown(task, http_error, respect_retry_after=False) == 5
+    assert retry_countdown(task, http_error, respect_retry_after=False, jitter=0) == 5
+
+
+def test_hinted_waits_take_hint_jitter_and_min_delay():
+    task = FakeTask(0)
+    assert retry_countdown(task, CircuitOpenError("open", retry_after=42), hint_jitter=0) == 42
+    for _ in range(100):
+        wait = retry_countdown(task, CircuitOpenError("open", retry_after=42))
+        assert 42 <= wait <= 42 * 1.1
+    tiny = CircuitOpenError("open", retry_after=0.0)
+    assert retry_countdown(task, tiny, hint_jitter=0, min_delay=3) == 3
+    assert retry_countdown(task, tiny, hint_jitter=0) == 0.05
+    with pytest.raises(ValueError, match="min_delay"):
+        retry_countdown(task, tiny, min_delay=-1)
+
+
+def test_retry_task_passes_hint_options_through():
+    task = FakeTask(0)
+    with pytest.raises(Retry):
+        retry_task(task, CircuitOpenError("open", retry_after=10), hint_jitter=0, min_delay=12)
+    assert task.calls[-1]["countdown"] == 12
 
 
 def test_jitter_is_bounded():
@@ -58,7 +78,7 @@ def test_jitter_is_bounded():
 
 
 def test_task_without_request_counts_as_first_retry():
-    assert retry_countdown(object()) == 5
+    assert 2.5 <= retry_countdown(object()) <= 5
 
 
 @pytest.mark.parametrize(

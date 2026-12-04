@@ -7,12 +7,11 @@ import contextvars
 import copy
 import functools
 import inspect
-import threading
 from collections.abc import Callable, Iterable
 from types import TracebackType
 from typing import Any, Final, NoReturn, ParamSpec, TypeVar, cast, overload
 
-from python_wrap import _core
+from python_wrap import _core, _fork
 from python_wrap._core import F, LoggerLike
 
 __all__ = [
@@ -282,7 +281,7 @@ class Transaction:
         self._commit: list[tuple[Callable[..., Any], tuple[Any, ...], dict[str, Any]]] = []
         self._rollback: list[tuple[Callable[..., Any], tuple[Any, ...], dict[str, Any]]] = []
         self._state = "pending"
-        self._state_lock = threading.Lock()
+        self._state_lock = _fork.ForkSafeLock()
 
     @property
     def state(self) -> str:

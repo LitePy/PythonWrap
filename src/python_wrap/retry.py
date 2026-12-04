@@ -89,6 +89,8 @@ def _validate(
     max_delay: float | None,
     jitter: float | str,
     max_time: float | None = None,
+    hint_jitter: float | None = None,
+    min_delay: float = 0.0,
 ) -> None:
     if max_attempts is not None and max_attempts < 1:
         raise ValueError(f"max_attempts must be >= 1 or None, got {max_attempts!r}")
@@ -104,6 +106,18 @@ def _validate(
         raise ValueError(f"max_delay must be >= 0, got {max_delay!r}")
     if max_time is not None and max_time < 0:
         raise ValueError(f"max_time must be >= 0 or None, got {max_time!r}")
+    _validate_hint_options(hint_jitter, min_delay)
+
+
+def _validate_hint_options(hint_jitter: float | None, min_delay: float) -> None:
+    """Check the hint options; ``hint_jitter=None`` means the default `HINT_JITTER`."""
+    for name, value in (("hint_jitter", hint_jitter), ("min_delay", min_delay)):
+        if value is None and name == "hint_jitter":
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{name} must be a finite number >= 0, got {value!r}")
+        if not math.isfinite(value) or value < 0:
+            raise ValueError(f"{name} must be a finite number >= 0, got {value!r}")
 
 
 def _validate_delays(delays: Sequence[float] | None) -> tuple[float, ...] | None:
@@ -351,10 +365,19 @@ class RetryBudget:
             return
         self._deposit_local()
 
-    def _deposit_local(self) -> None:
+    async def adeposit(self) -> None:
+        """Record a request using either a local or shared budget."""
+        if self.backend is None:
+            self._deposit_local()
+        elif (deposit := getattr(self.backend, "adeposit", None)) is not None:
+            await deposit(self)
+        else:
+            await asyncio.to_thread(self.deposit)
+
+    def _deposit_local(self, count: int = 1) -> None:
         with self._lock:
             index, _ = self._slot()
-            self._requests[index] += 1
+            self._requests[index] += count
 
     def try_withdraw(self) -> bool:
         """Take one retry from the budget.
@@ -374,6 +397,19 @@ class RetryBudget:
             return False
         return self._withdraw_local()
 
+    async def atry_withdraw(self) -> bool:
+        """Take one retry from the budget without blocking the event loop."""
+        if self.backend is None:
+            return self._withdraw_local()
+        withdraw = getattr(self.backend, "atry_withdraw", None)
+        if withdraw is None:
+            return await asyncio.to_thread(self.try_withdraw)
+        if await withdraw(self):
+            return True
+        with self._lock:
+            self._rejected += 1
+        return False
+
     def _withdraw_local(self) -> bool:
         with self._lock:
             index, epoch = self._slot()
@@ -382,6 +418,22 @@ class RetryBudget:
                 return True
             self._rejected += 1
             return False
+
+    async def astats(self) -> RetryBudgetStats:
+        """Return a snapshot of the budget from an async caller."""
+        if self.backend is None:
+            return self.stats
+        totals = getattr(self.backend, "atotals", None)
+        if totals is None:
+            return await asyncio.to_thread(lambda: self.stats)
+        requests, retries = await totals(self)
+        with self._lock:
+            return RetryBudgetStats(
+                requests,
+                retries,
+                self._rejected,
+                max(math.floor(self._available(requests, retries)), 0),
+            )
 
     @property
     def stats(self) -> RetryBudgetStats:
@@ -575,27 +627,55 @@ _NEVER_RETRY = (
 HINT_CEILING = 600.0
 
 
+#: Floor for a hint of exactly zero (a half-open breaker or ``Retry-After: 0``), so a
+#: rejected caller never retries in a tight loop.
+HINT_FLOOR = 0.05
+#: Proportional jitter added on top of a hinted wait. The hint stays a lower bound, so
+#: callers rejected together spread out instead of returning in the same instant.
+HINT_JITTER = 0.1
+
+
+def _hinted(
+    hint: float,
+    ceiling: float,
+    hint_jitter: float | None = None,
+    min_delay: float = 0.0,
+) -> float:
+    """Apply the minimum, the hint floor and jitter to a hint, capped at ``ceiling``.
+
+    The base is ``max(hint, min_delay)``; a hint of exactly zero uses `HINT_FLOOR`
+    instead (still raised to ``min_delay``). The jitter is proportional and only adds
+    time, so the hint stays a lower bound. ``hint_jitter=None`` means `HINT_JITTER`.
+    """
+    jitter = HINT_JITTER if hint_jitter is None else hint_jitter
+    base = hint if hint > 0 else HINT_FLOOR
+    base = max(base, min_delay)
+    return min(base * (1 + random.uniform(0, jitter)), ceiling)
+
+
 def _parse_hint(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return None
     return max(float(value), 0.0)
 
 
-def _resolve_defaults(**given: Any) -> dict[str, Any]:
+def _resolve_defaults(*, schedule: bool = False, **given: Any) -> dict[str, Any]:
     """Fill arguments left unset from `python_wrap.config` (read at decoration time)."""
-    return {k: config.retry_default(k, v, _RETRY_FALLBACK[k]) for k, v in given.items()}
+    fallback = _SCHEDULE_FALLBACK if schedule else _RETRY_FALLBACK
+    return {k: config.retry_default(k, v, fallback[k]) for k, v in given.items()}
 
 
 _RETRY_FALLBACK: dict[str, Any] = {
     "max_attempts": 3,
     "delay": 1.0,
-    "backoff": 1.0,
-    "max_delay": None,
-    "jitter": 0.0,
+    "backoff": 2.0,
+    "max_delay": 30.0,
+    "jitter": "equal",
     "max_time": None,
     "log_level": logging.WARNING,
     "budget": None,
 }
+_SCHEDULE_FALLBACK = {**_RETRY_FALLBACK, "max_delay": None, "jitter": 0.0}
 
 
 def _async_hooks(**hooks: Callable[..., Any] | None) -> list[str]:
@@ -614,6 +694,7 @@ class _Engine:
         delay: float,
         backoff: float,
         max_delay: float | None,
+        hint_max_delay: float | None,
         jitter: float | str,
         max_time: float | None,
         on: ExceptionTypes,
@@ -628,10 +709,15 @@ class _Engine:
         stats: RetryStats,
         delays: Sequence[float] | None = None,
         log_values: bool = True,
+        hint_jitter: float | None = None,
+        min_delay: float = 0.0,
     ) -> None:
-        _validate(max_attempts, delay, backoff, max_delay, jitter, max_time)
+        _validate(max_attempts, delay, backoff, max_delay, jitter, max_time, hint_jitter, min_delay)
         _check_budget(budget)
         self.name = name
+        self.hint_jitter = None if hint_jitter is None else float(hint_jitter)
+        self.hint_max_delay = HINT_CEILING if hint_max_delay is None else hint_max_delay
+        self.min_delay = float(min_delay)
         self.max_attempts = max_attempts
         self.delay = delay
         self.delays = _validate_delays(delays)
@@ -666,6 +752,13 @@ class _Engine:
         return cap if self.max_attempts is None else min(self.max_attempts, cap)
 
     def start_call(self) -> float:
+        with self.stats._lock:
+            self.stats.calls += 1
+        return _core.monotonic()
+
+    async def astart_call(self) -> float:
+        if self.budget is not None:
+            await self.budget.adeposit()
         with self.stats._lock:
             self.stats.calls += 1
         return _core.monotonic()
@@ -730,13 +823,18 @@ class _Engine:
                     )
                 hint = None
             if hint is not None:
-                return min(hint, HINT_CEILING if self.max_delay is None else self.max_delay)
+                return _hinted(
+                    hint,
+                    self.hint_max_delay,
+                    self.hint_jitter,
+                    self.min_delay,
+                )
         if self.delays is not None:
             delay = self.delays[min(attempt - 1, len(self.delays) - 1)]
             return _compute_delay(1, delay, 1.0, self.max_delay, self.jitter)
         return _compute_delay(attempt, self.delay, self.backoff, self.max_delay, self.jitter)
 
-    def _plan(
+    def _planned_delay(
         self,
         attempt: int,
         exc: BaseException | None,
@@ -746,7 +844,6 @@ class _Engine:
     ) -> float | None:
         """The wait before the next attempt, or None to stop (counted and emitted)."""
         wait: float | None = None
-        denied = False
         limit = self.limit()
         if wanted and (limit is None or attempt < limit):
             wait = self._wait_for(attempt, exc, result)
@@ -755,9 +852,39 @@ class _Engine:
             left = _deadline_remaining()
             if wait is not None and left is not None and wait > left:
                 wait = None  # never sleep past the surrounding `deadline`
-            if wait is not None and self.budget is not None and not self.budget.try_withdraw():
-                wait = None
-                denied = True
+        return wait
+
+    def _plan(
+        self,
+        attempt: int,
+        exc: BaseException | None,
+        wanted: bool,
+        started: float,
+        result: Any = None,
+    ) -> float | None:
+        wait = self._planned_delay(attempt, exc, wanted, started, result)
+        denied = wait is not None and self.budget is not None and not self.budget.try_withdraw()
+        return self._record_plan(attempt, exc, wait, denied)
+
+    async def _aplan(
+        self,
+        attempt: int,
+        exc: BaseException | None,
+        wanted: bool,
+        started: float,
+        result: Any = None,
+    ) -> float | None:
+        wait = self._planned_delay(attempt, exc, wanted, started, result)
+        denied = (
+            wait is not None and self.budget is not None and not await self.budget.atry_withdraw()
+        )
+        return self._record_plan(attempt, exc, wait, denied)
+
+    def _record_plan(
+        self, attempt: int, exc: BaseException | None, wait: float | None, denied: bool
+    ) -> float | None:
+        if denied:
+            wait = None
         if wait is None:
             with self.stats._lock:
                 self.stats.gave_up += 1
@@ -882,7 +1009,7 @@ class _Engine:
             return None
         self._record(exc)
         wanted = self.retry_if is None or bool(await _maybe_await(self.retry_if(exc)))
-        wait = self._plan(attempt, exc, wanted, started)
+        wait = await self._aplan(attempt, exc, wanted, started)
         if wait is not None:
             await self._arun_hook(self._state(attempt, exc, None, wait, started))
             self._announce(attempt, exc, None, wait)
@@ -896,7 +1023,7 @@ class _Engine:
 
     async def aresult_failure(self, attempt: int, result: Any, started: float) -> float | None:
         """`result_failure` for async callers."""
-        wait = self._plan(attempt, None, True, started, result)
+        wait = await self._aplan(attempt, None, True, started, result)
         if wait is not None:
             state = self._state(attempt, None, result, wait, started)
             await self._arun_hook(state)
@@ -1006,6 +1133,8 @@ def retry(
     log_level: int | None = ...,
     log_exc_info: bool = ...,
     log_values: bool = ...,
+    hint_jitter: float | None = ...,
+    min_delay: float = ...,
 ) -> F: ...
 @overload
 def retry(
@@ -1029,6 +1158,8 @@ def retry(
     log_level: int | None = ...,
     log_exc_info: bool = ...,
     log_values: bool = ...,
+    hint_jitter: float | None = ...,
+    min_delay: float = ...,
 ) -> Callable[[F], F]: ...
 def retry(
     func: Callable[..., Any] | None = None,
@@ -1051,6 +1182,8 @@ def retry(
     log_level: int | None = _UNSET,
     log_exc_info: bool = False,
     log_values: bool = True,
+    hint_jitter: float | None = None,
+    min_delay: float = 0.0,
 ) -> Any:
     """Retry a function when it raises (or returns a bad value), with optional backoff.
 
@@ -1120,6 +1253,12 @@ def retry(
             failures, and suppresses log_exc_info. Events, stats and callbacks still
             receive original objects; function names and custom loggers are caller-owned.
         log_exc_info: Attach the traceback to the per-retry log record.
+        hint_jitter: Proportional jitter for hinted waits (`delay_from`): the wait is
+            ``base * (1 + uniform(0, hint_jitter))``, so the hint stays a lower bound
+            and callers rejected together spread out. ``0`` makes hints exact. Must be
+            finite and >= 0.
+        min_delay: Minimum for hinted waits, in seconds; a hint below it is raised to
+            it. Finite and >= 0. A hint of exactly 0 is floored at 0.05 s either way.
 
     Returns:
         The wrapped function, or a decorator when `func` is omitted.
@@ -1133,16 +1272,19 @@ def retry(
         >>> @retry(max_attempts=5, delay=0.5, backoff=2, on=ConnectionError)
         ... def fetch() -> str: ...
     """
-    ds = _resolve_defaults(
-        max_attempts=max_attempts,
-        delay=delay,
-        backoff=backoff,
-        max_delay=max_delay,
-        jitter=jitter,
-        max_time=max_time,
-        log_level=log_level,
-        budget=budget,
-    )
+    given = {
+        "max_attempts": max_attempts,
+        "delay": delay,
+        "backoff": backoff,
+        "max_delay": max_delay,
+        "jitter": jitter,
+        "max_time": max_time,
+        "log_level": log_level,
+        "budget": budget,
+    }
+    hint_max_delay_arg = max_delay
+    hint_max_delay = config.retry_default("max_delay", hint_max_delay_arg, None)
+    ds = _resolve_defaults(schedule=delays is not None, **given)
     max_attempts, delay, backoff = ds["max_attempts"], ds["delay"], ds["backoff"]
     max_delay, jitter, max_time, log_level = (
         ds["max_delay"],
@@ -1152,7 +1294,7 @@ def retry(
     )
     budget = ds["budget"]
     # Validate eagerly so a bad option fails at decoration time, even with no function yet.
-    _validate(max_attempts, delay, backoff, max_delay, jitter, max_time)
+    _validate(max_attempts, delay, backoff, max_delay, jitter, max_time, hint_jitter, min_delay)
     _check_budget(budget)
     delays = _validate_delays(delays)
 
@@ -1172,27 +1314,48 @@ def retry(
 
     def decorate(f: Callable[P, R]) -> Callable[P, R]:
         stats = RetryStats()
-        engine = _Engine(
-            _core.qualname(f),
-            max_attempts=max_attempts,
-            delay=delay,
-            backoff=backoff,
-            max_delay=max_delay,
-            jitter=jitter,
-            max_time=max_time,
-            on=on,
-            retry_if=retry_if,
-            retry_if_result=retry_if_result,
-            on_retry=on_retry,
-            delay_from=delay_from,
-            delays=delays,
-            budget=budget,
-            logger=logger,
-            log_level=log_level,
-            log_exc_info=log_exc_info,
-            log_values=log_values,
-            stats=stats,
-        )
+
+        def build_engine(resolved: dict[str, Any], hint_cap: float | None) -> _Engine:
+            return _Engine(
+                _core.qualname(f),
+                on=on,
+                retry_if=retry_if,
+                retry_if_result=retry_if_result,
+                on_retry=on_retry,
+                delay_from=delay_from,
+                delays=delays,
+                logger=logger,
+                log_exc_info=log_exc_info,
+                log_values=log_values,
+                stats=stats,
+                hint_jitter=hint_jitter,
+                hint_max_delay=hint_cap,
+                min_delay=min_delay,
+                **resolved,
+            )
+
+        frozen_engine = build_engine(ds, hint_max_delay)
+        live_engine: tuple[dict[str, Any], _Engine] | None = None
+        fallback = _SCHEDULE_FALLBACK if delays is not None else _RETRY_FALLBACK
+
+        def current_engine() -> _Engine:
+            nonlocal live_engine
+            snapshot = config._live_retry
+            if snapshot is None:
+                return frozen_engine
+            cached = live_engine
+            if cached is not None and cached[0] is snapshot:
+                return cached[1]
+            engine = build_engine(
+                {
+                    name: snapshot.get(name, fallback[name]) if value is _UNSET else value
+                    for name, value in given.items()
+                },
+                snapshot.get("max_delay") if hint_max_delay_arg is _UNSET else hint_max_delay_arg,
+            )
+            live_engine = snapshot, engine
+            return engine
+
         check_result = retry_if_result is not None
 
         if _core.is_async(f):
@@ -1200,7 +1363,8 @@ def retry(
 
             @functools.wraps(af)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-                started = engine.start_call()
+                engine = current_engine()
+                started = await engine.astart_call()
                 attempt = 1
                 history: list[AttemptRecord] = []
                 while True:
@@ -1228,10 +1392,11 @@ def retry(
             setattr(async_wrapper, _LAYER_ATTR, ("retry", settings))
             return cast("Callable[P, R]", async_wrapper)
 
-        engine.check_sync(*engine.async_hooks)
+        frozen_engine.check_sync(*frozen_engine.async_hooks)
 
         @functools.wraps(f)
         def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+            engine = current_engine()
             started = engine.start_call()
             attempt = 1
             history: list[AttemptRecord] = []
@@ -1265,9 +1430,9 @@ def retry(
 
 
 class _Run:
-    def __init__(self, engine: _Engine) -> None:
+    def __init__(self, engine: _Engine, started: float) -> None:
         self.engine = engine
-        self.started = engine.start_call()
+        self.started = started
 
 
 class Attempt:
@@ -1363,7 +1528,7 @@ class Retrying:
         return self._engine.stats
 
     def __iter__(self) -> Iterator[Attempt]:
-        run = _Run(self._engine)
+        run = _Run(self._engine, self._engine.start_call())
         number = 1
         while True:
             attempt = Attempt(number, run)
@@ -1378,7 +1543,7 @@ class Retrying:
             number += 1
 
     async def __aiter__(self) -> AsyncIterator[Attempt]:
-        run = _Run(self._engine)
+        run = _Run(self._engine, await self._engine.astart_call())
         number = 1
         while True:
             attempt = Attempt(number, run)
@@ -1412,6 +1577,8 @@ def retrying(
     log_level: int | None = _UNSET,
     log_exc_info: bool = False,
     log_values: bool = True,
+    hint_jitter: float | None = None,
+    min_delay: float = 0.0,
     name: str = "retrying",
 ) -> Retrying:
     """Retry an inline block of code instead of a whole function.
@@ -1455,6 +1622,8 @@ def retrying(
             failures, and suppresses log_exc_info. Events, stats and callbacks still
             receive original objects; function names and custom loggers are caller-owned.
         log_exc_info: Attach the traceback to the per-retry log record.
+        hint_jitter: Proportional jitter for hinted waits (`delay_from`); see `retry`.
+        min_delay: Minimum for hinted waits in seconds; see `retry`.
         name: Name used in log messages and events.
 
     Returns:
@@ -1469,7 +1638,9 @@ def retrying(
         ...     with attempt:
         ...         do_work()  # doctest: +SKIP
     """
+    hint_max_delay = config.retry_default("max_delay", max_delay, None)
     ds = _resolve_defaults(
+        schedule=delays is not None,
         max_attempts=max_attempts,
         delay=delay,
         backoff=backoff,
@@ -1507,6 +1678,9 @@ def retrying(
             log_exc_info=log_exc_info,
             log_values=log_values,
             stats=RetryStats(),
+            hint_jitter=hint_jitter,
+            hint_max_delay=hint_max_delay,
+            min_delay=min_delay,
         )
     )
 

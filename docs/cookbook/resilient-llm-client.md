@@ -34,7 +34,7 @@ def ask(question: str):
 
 with fake_clock() as clock:
     answer = ask("Say hello")
-assert answer.text == "hello" and clock.sleeps == [2.0]  # waited what the provider asked
+assert answer.text == "hello" and 2.0 <= clock.sleeps[0] <= 2.2  # waited what the provider asked, plus up to 10% jitter
 assert spend.spent().tokens > 0
 
 # A backup model for outages.

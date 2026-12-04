@@ -35,7 +35,7 @@ def retries_and_budget() -> None:
 
     with fake_clock() as clock:
         answer = ask("Say hi")
-        assert clock.sleeps == [2.0], clock.sleeps  # the provider's Retry-After
+        assert len(clock.sleeps) == 1 and 2.0 <= clock.sleeps[0] <= 2.2, clock.sleeps  # the provider's Retry-After, plus up to 10% jitter
     assert answer.text == "hi" and provider.call_count == 2
     assert spend.spent().tokens > 0
     print("1. retried a 429 after Retry-After 2 s:", answer.text)

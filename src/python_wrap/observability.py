@@ -60,10 +60,6 @@ COUNTERS: dict[str, tuple[str, str, str, str]] = {
         "pw_backend_errors_total", "python_wrap.backend.errors", "{error}",
         "Errors from a shared backend (function is the backend name).",
     ),
-    "rate_limit.store_error": (
-        "pw_rate_limit_store_errors_total", "python_wrap.rate_limit.store_errors", "{error}",
-        "Errors from a shared token window's storage.",
-    ),
 }  # fmt: skip
 WAIT = ("pw_limiter_wait_seconds", "python_wrap.rate_limit.wait")
 BREAKER_STATE = ("pw_breaker_state", "python_wrap.circuit.state")

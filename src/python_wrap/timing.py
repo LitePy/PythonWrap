@@ -333,7 +333,7 @@ class MemoryRecord:
     net_bytes: int
 
 
-_trace_lock = threading.Lock()
+_trace_lock = _fork.ForkSafeLock()
 _trace_users = 0
 _trace_started_by_us = False
 
@@ -365,7 +365,7 @@ def _trace_release() -> None:
 # re-entrant for the call holding it: nested measured calls, and tasks or
 # ``asyncio.to_thread`` workers started inside it (they inherit the context variable),
 # enter immediately instead of deadlocking on their parent.
-_gate = threading.Condition(threading.Lock())
+_gate = threading.Condition(_fork.ForkSafeLock())  # type: ignore[arg-type]
 _gate_owner: object | None = None
 _gate_depth = 0
 _measuring: contextvars.ContextVar[object | None] = contextvars.ContextVar(
@@ -375,7 +375,7 @@ _measuring: contextvars.ContextVar[object | None] = contextvars.ContextVar(
 
 def _reset_gate() -> None:
     global _gate, _gate_owner, _gate_depth
-    _gate = threading.Condition(threading.Lock())
+    _gate = threading.Condition(_fork.ForkSafeLock())  # type: ignore[arg-type]
     _gate_owner, _gate_depth = None, 0
 
 

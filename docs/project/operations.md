@@ -16,6 +16,7 @@ StatsD, or OpenTelemetry) and alert on:
 | Load is being shed | `python_wrap_rejections_total{kind="bulkhead"}` | sustained non-zero |
 | Timeouts | `python_wrap_timeouts_total` | rate above normal baseline |
 | Component health | `python_wrap_health_up == 0` | any critical component |
+| Shared store down | `backend.error` events (`pw_backend_errors_total`); health `degraded` | any sustained non-zero rate; fallbacks are active (`backend.recovered` clears it) |
 
 The sample [Grafana dashboard](https://github.com/LitePy/PythonWrap/blob/main/docs/assets/grafana-dashboard.json)
 plots all of these. For chat notifications on breaker opens use
@@ -102,7 +103,7 @@ Upgrade notes:
 - Changing a breaker's **settings** does not require clearing state; changing its **name**
   starts a fresh state (the old key stays until deleted).
 - Changing a cache's codec (pickle to JSON) requires a new store `prefix`: old entries
-  would not decode. Undecodable entries are treated as misses when `fail_open=True`.
+  would not decode. Undecodable entries are treated as misses under `on_backend_error="allow"`.
 - Lease, window and quota keys need no migration; they expire on their own.
 
 ## Graceful shutdown

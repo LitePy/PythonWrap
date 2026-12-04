@@ -59,7 +59,7 @@ class Client:
             )
 
     @timeout(30)
-    @retry(max_attempts=4, delay=0.2, backoff=2, max_delay=5, on=TRANSIENT)
+    @retry(max_attempts=4, delay=0.2, jitter=0, backoff=2, max_delay=5, on=TRANSIENT)
     @rate_limit(5, 1.0, block=True, key=lambda self, url: host_of(url))
     def get(self, url: str) -> int:
         return self.breaker_for(host_of(url)).call(self._send, url)

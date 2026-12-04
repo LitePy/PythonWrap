@@ -14,14 +14,23 @@ import logging
 from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
-from python_wrap import _core, _fork
+from python_wrap import _backend, _core, _fork
 
 __all__ = ["configure", "configured", "get_config", "reset_config"]
 
 UNSET: Any = object()
 """Sentinel meaning "argument not passed"; resolved against the configured defaults."""
 
-_KEYS = ("logger", "retry", "redact", "redact_extra", "backend_errors", "shared", "cache_codec")
+_KEYS = (
+    "logger",
+    "retry",
+    "redact",
+    "redact_extra",
+    "backend_errors",
+    "shared",
+    "cache_codec",
+    "live",
+)
 _RETRY_KEYS = (
     "max_attempts",
     "delay",
@@ -35,6 +44,7 @@ _RETRY_KEYS = (
 
 _lock = _fork.ForkSafeRLock()
 _state: dict[str, Any] = {}
+_live_retry: dict[str, Any] | None = None
 
 
 def _hint(name: str, valid: tuple[str, ...], what: str) -> TypeError:
@@ -52,10 +62,32 @@ def _names(value: Any, key: str) -> tuple[str, ...]:
     return names
 
 
+def _validate_codec(value: Any) -> Any:
+    """Normalise ``cache_codec``: ``None``, ``"json"``, ``("signed-pickle", ENV_NAME)``
+    or a ``(dumps, loads)`` callable pair. The secret itself is read when a store is built."""
+    if value is None or value == "json":
+        return value
+    if isinstance(value, tuple) and len(value) == 2:
+        if value[0] == "signed-pickle":
+            if not isinstance(value[1], str) or not value[1]:
+                raise TypeError("cache_codec ('signed-pickle', ...) needs an environment name")
+            return ("signed-pickle", value[1])
+        if all(callable(part) for part in value):
+            return value
+    raise TypeError(
+        "cache_codec must be 'json', ('signed-pickle', ENV_NAME), a (dumps, loads) "
+        f"callable pair or None, got {value!r}"
+    )
+
+
 def _validate(key: str, value: Any) -> Any:
     if key == "logger":
         if value is not None and not isinstance(value, (str, logging.Logger)):
             raise TypeError(f"logger must be a logging.Logger, a name or None, got {value!r}")
+        return value
+    if key == "live":
+        if not isinstance(value, bool):
+            raise TypeError("live must be bool")
         return value
     if key == "retry":
         if not isinstance(value, Mapping):
@@ -80,13 +112,7 @@ def _validate(key: str, value: Any) -> Any:
     if key == "shared":
         return value
     if key == "cache_codec":
-        if value is not None and (
-            not isinstance(value, tuple)
-            or len(value) != 2
-            or not all(callable(part) for part in value)
-        ):
-            raise TypeError("cache_codec must be a (dumps, loads) callable pair or None")
-        return value
+        return _validate_codec(value)
     if key == "backend_errors":
         if value is not None and value not in ("raise", "local", "allow"):
             raise ValueError("backend_errors must be 'raise', 'local', 'allow' or None")
@@ -101,7 +127,8 @@ def configure(**defaults: Any) -> None:
 
     Call it once at start-up, before decorating: values are read when a decorator is
     applied, so decorators applied earlier keep their settings. Keys not mentioned keep
-    their current value; each key you pass replaces that key entirely (`retry={...}`
+    their current value. Set `live=True` to refresh omitted retry arguments at call time.
+    Each key you pass replaces that key entirely (`retry={...}`
     replaces the previous retry defaults). Explicit decorator arguments always win.
 
     Args:
@@ -121,6 +148,10 @@ def configure(**defaults: Any) -> None:
               retry budgets that do not name their own backend. `None` clears it.
             - `redact_extra`: fragments added to the redaction list (the built-ins
               stay), for `log_args` and `audit`.
+            - `cache_codec`: default codec for `RedisStore` and `AsyncRedisStore` built
+              without `dumps=`/`loads=`: `"json"`, `("signed-pickle", ENV_NAME)` (the
+              secret is read from that environment variable when the store is built) or a
+              `(dumps, loads)` pair.
 
     Raises:
         TypeError: For an unknown key (with a "did you mean" hint) or a wrongly typed value
@@ -136,14 +167,18 @@ def configure(**defaults: Any) -> None:
         reset_config()
         ```
     """
+    global _live_retry
     for key in defaults:
         if key not in _KEYS:
             raise _hint(key, _KEYS, "configuration key")
     clean = {k: _validate(k, v) for k, v in defaults.items()}
     with _lock:
         _state.update(clean)
+        if {"live", "retry"} & clean.keys():
+            _live_retry = dict(_state.get("retry", {})) if _state.get("live") else None
         if "logger" in clean:
             _core._default_logger = clean["logger"]
+        _backend._set_default(_state.get("backend_errors"))
 
 
 def get_config() -> dict[str, Any]:
@@ -169,6 +204,7 @@ def get_config() -> dict[str, Any]:
             "backend_errors": _state.get("backend_errors"),
             "shared": _state.get("shared"),
             "cache_codec": _state.get("cache_codec"),
+            "live": _state.get("live", False),
         }
 
 
@@ -184,9 +220,12 @@ def reset_config() -> None:
         assert get_config()["retry"] == {}
         ```
     """
+    global _live_retry
     with _lock:
         _state.clear()
+        _live_retry = None
         _core._default_logger = None
+        _backend._set_default(None)
 
 
 @contextlib.contextmanager
@@ -208,8 +247,10 @@ def configured(**defaults: Any) -> Iterator[None]:
         assert get_config()["retry"] == {}
         ```
     """
+    global _live_retry
     with _lock:
         saved = dict(_state)
+        saved_live_retry = _live_retry
         configure(**defaults)
     try:
         yield
@@ -217,7 +258,9 @@ def configured(**defaults: Any) -> Iterator[None]:
         with _lock:
             _state.clear()
             _state.update(saved)
+            _live_retry = saved_live_retry
             _core._default_logger = saved.get("logger")
+            _backend._set_default(saved.get("backend_errors"))
 
 
 def retry_default(name: str, value: Any, fallback: Any) -> Any:

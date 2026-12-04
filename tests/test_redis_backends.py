@@ -9,6 +9,7 @@ import socket
 import subprocess
 import tempfile
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -24,9 +25,15 @@ from python_wrap import (
     RedisLock,
     RedisStore,
     RedisWindow,
+    RetryBudget,
     idempotent,
     memoize,
 )
+from python_wrap._scripts import Script
+from python_wrap.coordination import _LEASE_SCRIPT
+from python_wrap.llm_shared import _LUA_STEP_SCRIPT, RedisTokenWindow
+from python_wrap.quotas import _WINDOW_SCRIPT
+from python_wrap.shared import _BUDGET, _BUDGET_SCRIPT, RedisRetryBudget
 
 
 class Client:
@@ -74,10 +81,13 @@ class Client:
     def get(self, key):
         return self.execute("GET", key)
 
+    def mget(self, keys):
+        return self.execute("MGET", *keys)
+
     def set(self, key, value, **kw):
         args = ["SET", key, value]
         for k, v in kw.items():
-            args.extend([k.upper(), v])
+            args.extend([k.upper()] if v is True else [k.upper(), v])
         return self.execute(*args)
 
     def delete(self, *keys):
@@ -137,8 +147,8 @@ def redis_client():
 
 
 def test_store_roundtrip_ttl_unknown_size_and_escaped_clear(redis_client):
-    store = RedisStore(redis_client, "cache[*]?:", fail_open=False)
-    other = RedisStore(redis_client, "cacheABC:", fail_open=False)
+    store = RedisStore(redis_client, "cache[*]?:", on_backend_error="raise")
+    other = RedisStore(redis_client, "cacheABC:", on_backend_error="raise")
     store.set(("a",), {"value": 3}, 0.04)
     other.set(("a",), "keep", 60)
     assert store.get(("a",)) == {"value": 3}
@@ -225,7 +235,7 @@ def test_shared_breaker_rejects_other_instances_and_resets(redis_client):
 
 
 def test_redis_idempotency_shared_result_and_lease(redis_client):
-    store = RedisStore(redis_client, "idem:", fail_open=False)
+    store = RedisStore(redis_client, "idem:", on_backend_error="raise")
     backend = RedisLock(redis_client, "idem-locks:")
     calls = []
 
@@ -308,8 +318,12 @@ def test_redis_cache_store_infers_shared_idempotency_lock(redis_client):
         calls.append(1)
         return 11
 
-    a = idempotent(key="auto", store=RedisStore(redis_client, "auto-idem:", fail_open=False))(body)
-    b = idempotent(key="auto", store=RedisStore(redis_client, "auto-idem:", fail_open=False))(body)
+    a = idempotent(
+        key="auto", store=RedisStore(redis_client, "auto-idem:", on_backend_error="raise")
+    )(body)
+    b = idempotent(
+        key="auto", store=RedisStore(redis_client, "auto-idem:", on_backend_error="raise")
+    )(body)
     assert a() == b() == 11 and calls == [1]
 
 
@@ -421,8 +435,9 @@ def test_redis_failure_rate_needs_volume_and_share(redis_client):
 
 def test_redis_tags_and_stampede_lease_across_wrappers(redis_client):
     from python_wrap import invalidate_tags
+    from python_wrap.caching import _tag_keys
 
-    store = RedisStore(redis_client, "tagged:", fail_open=False)
+    store = RedisStore(redis_client, "tagged:", on_backend_error="raise")
     calls = []
 
     def price(sku):
@@ -432,11 +447,268 @@ def test_redis_tags_and_stampede_lease_across_wrappers(redis_client):
 
     lock = RedisLock(redis_client, "memo-locks:")
     workers = [
-        memoize(store=store, ttl=60, lock=lock, tags=lambda sku: [f"sku:{sku}"])(price)
+        memoize(store=store, ttl=60, lock=lock, lock_wait=0.01, tags=lambda sku: [f"sku:{sku}"])(
+            price
+        )
         for _ in range(8)
     ]
     with ThreadPoolExecutor(8) as pool:
         assert set(pool.map(lambda fn: fn("a1"), workers)) == {1}
     assert calls == ["a1"]
-    invalidate_tags("sku:a1", client=redis_client)
+    assert invalidate_tags("sku:a1", client=redis_client, require_shared=True) == 1
+    redis_client.delete(*_tag_keys(["sku:a1"]))
     assert workers[3]("a1") == 2
+
+
+def test_redis_http_pause_is_visible_immediately_and_cannot_shorten(redis_client):
+    from types import SimpleNamespace
+
+    from python_wrap.errors import RateLimitExceeded
+    from python_wrap.http import _EXTEND_PAUSE, HttpPolicy, HttpRetryPolicy
+
+    class PauseClient(ShaClient):
+        def pttl(self, key):
+            return self.execute("PTTL", key)
+
+    host = "pause.example"
+    retry = HttpRetryPolicy(max_retry_after=5)
+    first, second, peer = [
+        HttpPolicy(shared=PauseClient(redis_client.path), retry=retry) for _ in range(3)
+    ]
+
+    def request_while_first_sets_pause():
+        first.call(host, lambda: SimpleNamespace(status_code=429, headers={"Retry-After": "30"}))
+        return SimpleNamespace(status_code=429, headers={"Retry-After": "1"})
+
+    def send():
+        return SimpleNamespace(status_code=200, headers={})
+
+    assert peer.call(host, send).status_code == 200
+    assert second.call(host, request_while_first_sets_pause).status_code == 429
+    assert peer.shared.loaded(Script(_EXTEND_PAUSE))
+    with pytest.raises(RateLimitExceeded) as rejected:
+        peer.call(host, lambda: pytest.fail("the shared pause should prevent this request"))
+    assert rejected.value.retry_after > 5
+    assert peer.call("other.example", send).status_code == 200
+
+
+def test_redis_half_open_rejection_has_positive_wait(redis_client):
+    """A caller rejected while the single trial slot is in use must not get a zero wait."""
+    breaker = CircuitBreaker(
+        name="g10-half-open",
+        failure_threshold=1,
+        recovery_timeout=0.2,
+        half_open_max_calls=1,
+        backend=RedisBreakerState(redis_client, state_ttl=0),
+    )
+
+    def boom() -> None:
+        raise ConnectionError("boom")
+
+    with pytest.raises(ConnectionError):
+        breaker.call(boom)  # opens the breaker
+    time.sleep(0.3)  # recovery elapsed: the next admission is the half-open trial
+    generation, trial = breaker._acquire()
+    assert trial is True
+    with pytest.raises(CircuitOpenError) as rejected:
+        breaker._acquire()  # the only trial slot is in use
+    assert rejected.value.retry_after > 0
+    breaker._release(generation, trial)
+
+
+def test_open_breaker_rejects_locally_with_few_store_commands(redis_client):
+    class Recording:
+        """Forwards to the live client and counts every command sent to the store."""
+
+        def __init__(self, inner):
+            self.inner, self.commands = inner, 0
+
+        def eval(self, script, count, *args):
+            self.commands += 1
+            return self.inner.eval(script, count, *args)
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+    rec = Recording(redis_client)
+    state = RedisBreakerState(rec, "cached-open:", state_ttl=1)
+    breaker = CircuitBreaker(
+        name="cached-open-name", failure_threshold=1, recovery_timeout=30, backend=state
+    )
+
+    def boom():
+        raise ConnectionError("down")
+
+    with pytest.raises(ConnectionError):
+        breaker.call(boom)
+    with pytest.raises(CircuitOpenError):
+        breaker.call(lambda: "never")  # the store answers once and the open state is cached
+    before = rec.commands
+    for _ in range(1000):
+        with pytest.raises(CircuitOpenError):
+            breaker.call(lambda: "never")
+    assert rec.commands - before < 10
+
+
+def _name(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:10]}"
+
+
+class ShaClient(Client):
+    """`Client` with ``EVALSHA``, so the library takes the hash path first."""
+
+    def evalsha(self, sha, count, *args):
+        return self.execute("EVALSHA", sha, count, *args)
+
+    def loaded(self, script: Script) -> bool:
+        return self.execute("SCRIPT", "EXISTS", script.sha) == [1]
+
+
+def test_budget_script_deposit_withdraw_totals(redis_client):
+    backend = RedisRetryBudget(redis_client, _name("budget-live"))
+    budget = RetryBudget(ratio=0.5, min_per_second=0, window=10, backend=backend)
+    for _ in range(4):
+        budget.deposit()
+    assert backend.totals(budget) == (4, 0)  # totals flushes the batched deposits
+    assert [budget.try_withdraw() for _ in range(3)] == [True, True, False]
+    assert backend.totals(budget) == (4, 2)
+    assert budget.stats.requests == 4 and budget.stats.retries == 2
+
+
+def test_budget_deposit_count_argument_defaults_to_one(redis_client):
+    backend = RedisRetryBudget(redis_client, _name("budget-count"))
+    width, ratio, reserve = 1000, 0.2, 0
+    # An old caller sends four arguments and counts one; a new one sends a count.
+    assert redis_client.eval(_BUDGET, 1, backend.key, "deposit", width, ratio, reserve) == 1
+    assert redis_client.eval(_BUDGET, 1, backend.key, "deposit", width, ratio, reserve, 3) == 1
+    assert redis_client.eval(_BUDGET, 1, backend.key, "totals", width, ratio, reserve) == [4, 0]
+
+
+def test_budget_slots_expire(redis_client):
+    backend = RedisRetryBudget(redis_client, _name("budget-expire"))
+    budget = RetryBudget(ratio=0.5, min_per_second=0, window=0.3, backend=backend)
+    budget.deposit()
+    assert backend.totals(budget) == (1, 0)
+    time.sleep(0.6)  # the hash expires twelve slots after its last write
+    assert backend.totals(budget) == (0, 0)
+
+
+def test_budget_shared_between_two_clients(redis_client):
+    name = _name("budget-share")
+    first = RedisRetryBudget(Client(redis_client.path), name)
+    second = RedisRetryBudget(Client(redis_client.path), name)
+    # ratio 0 and a reserve of 0.2 * 10 = 2 retries: both budgets draw on one reserve.
+    a = RetryBudget(ratio=0, min_per_second=0.2, window=10, backend=first)
+    b = RetryBudget(ratio=0, min_per_second=0.2, window=10, backend=second)
+    assert a.try_withdraw() and b.try_withdraw()
+    assert not a.try_withdraw()
+    assert b.stats.retries == 2 and a.stats.rejected == 1
+
+
+def test_scripts_reload_on_noscript(redis_client):
+    client = ShaClient(redis_client.path)
+    client.execute("SCRIPT", "FLUSH")
+    # Each script runs once, the server forgets it, and the next call must reload it.
+    window = RedisWindow(client, _name("reload-window"), calls=2, period=1)
+    assert window.acquire() == 0
+    assert client.loaded(_WINDOW_SCRIPT)
+    client.execute("SCRIPT", "FLUSH")
+    assert window.acquire() == 0 and client.loaded(_WINDOW_SCRIPT)
+
+    lock = RedisLock(client, _name("reload-lease") + ":")
+    assert lock.acquire("key", "t1", 5)
+    client.execute("SCRIPT", "FLUSH")
+    assert lock.renew("key", "t1", 5) and client.loaded(_LEASE_SCRIPT)
+
+    backend = RedisRetryBudget(client, _name("reload-budget"), flush_every=1)
+    budget = RetryBudget(ratio=0.5, min_per_second=0, window=10, backend=backend)
+    budget.deposit()
+    client.execute("SCRIPT", "FLUSH")
+    budget.deposit()  # the deposit reloads the script and counts both requests
+    assert backend.totals(budget) == (2, 0) and client.loaded(_BUDGET_SCRIPT)
+
+    tokens = RedisTokenWindow(client, _name("reload-tokens"), prefix="python-wrap:tokens")
+    assert tokens.reserve(1, 10, 1) == 0
+    client.execute("SCRIPT", "FLUSH")
+    assert tokens.reserve(1, 10, 1) == 0 and client.loaded(_LUA_STEP_SCRIPT)
+
+
+def _limit_worker(path, active, peak, rounds):
+    from python_wrap import Bulkhead, RedisSemaphore
+
+    backend = RedisSemaphore(Client(path), "two-proc:")
+    bulkhead = Bulkhead(
+        2,
+        name="pool",
+        backend=backend,
+        timeout=30,
+        ttl=5,
+        slot_idle=0.03,
+        on_backend_error="raise",
+    )
+
+    def one(_):
+        with bulkhead:
+            with active.get_lock():
+                active.value += 1
+                peak.value = max(peak.value, active.value)
+            time.sleep(0.02)
+            with active.get_lock():
+                active.value -= 1
+
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(one, range(rounds)))
+
+
+def test_bulkhead_limit_holds_across_two_processes(redis_client):
+    import multiprocessing
+
+    ctx = multiprocessing.get_context("fork")
+    active, peak = ctx.Value("i", 0), ctx.Value("i", 0)
+    workers = [
+        ctx.Process(target=_limit_worker, args=(redis_client.path, active, peak, 8))
+        for _ in range(2)
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(90)
+    assert [worker.exitcode for worker in workers] == [0, 0]
+    assert active.value == 0
+    assert peak.value <= 2  # the shared capacity holds across both processes
+
+
+def test_async_retry_budget_shares_allowance_on_live_redis(redis_client):
+    import asyncio
+
+    from python_wrap import retry
+    from python_wrap.shared import AsyncRedisRetryBudget, SharedBackends
+
+    name = _name("async-budget")
+    backend = SharedBackends(client=AsyncClient(redis_client)).budget_backend(name)
+    assert isinstance(backend, AsyncRedisRetryBudget)
+    budget = RetryBudget(ratio=0, min_per_second=0.1, window=10, backend=backend)
+    peer = RetryBudget(
+        ratio=0, min_per_second=0.1, window=10, backend=RedisRetryBudget(redis_client, name)
+    )
+    attempts = []
+
+    @retry(max_attempts=3, delay=0, budget=budget)
+    async def fail():
+        attempts.append(1)
+        raise ConnectionError
+
+    async def check():
+        with pytest.raises(ConnectionError):
+            await fail()
+        snapshot = await budget.astats()
+        assert (snapshot.requests, snapshot.retries, snapshot.rejected, snapshot.allowed) == (
+            1,
+            1,
+            1,
+            0,
+        )
+
+    asyncio.run(check())
+    assert len(attempts) == 2
+    assert not peer.try_withdraw()

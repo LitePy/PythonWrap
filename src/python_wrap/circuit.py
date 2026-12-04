@@ -408,9 +408,23 @@ class CircuitBreaker:
             raise TypeError(
                 f"circuit {self.name} has an async backend; use the async form of this call"
             )
+        local = self._local_answer(operation, generation, trial, slow)
+        if local is not None:
+            return local
         return self._monitor.call(
             operation, lambda: self._remote(operation, generation, trial, slow), lambda: None
         )
+
+    def _local_answer(
+        self, operation: str, generation: int = 0, trial: bool = False, slow: bool = False
+    ) -> dict[str, Any] | None:
+        """The backend's cached answer, observed like a store answer; None if the store must."""
+        backend, monitor = self.backend, self._monitor
+        try_local = getattr(backend, "try_local", None)
+        if try_local is None or monitor is None or monitor._skipping():
+            return None
+        data = try_local(self, operation, generation, trial, slow)
+        return None if data is None else self._observe(data)
 
     async def _atry(
         self, operation: str, generation: int = 0, trial: bool = False, slow: bool = False
@@ -418,6 +432,9 @@ class CircuitBreaker:
         """`_try` for an async backend: the store round trip is awaited."""
         if self._monitor is None:
             return None
+        local = self._local_answer(operation, generation, trial, slow)
+        if local is not None:
+            return local
 
         async def run() -> dict[str, Any]:
             extra = {"slow": True} if slow else {}  # backends without slow-call support still work
@@ -586,9 +603,10 @@ class CircuitBreaker:
                 )
             elif self._state is CircuitState.HALF_OPEN:
                 if self._trials >= self.half_open_max_calls:
+                    # A zero hint would make rejected callers retry at once.
                     error = CircuitOpenError(
                         f"circuit {self.name} is half-open and its trial calls are in use",
-                        retry_after=0.0,
+                        retry_after=min(max(self.recovery_timeout, 0.05), 1.0),
                     )
                 else:
                     self._trials += 1
@@ -742,7 +760,11 @@ class CircuitBreaker:
             except Exception:
                 self._log.exception("circuit outcome bookkeeping failed; preserving original error")
             raise
-        self._success(generation, trial, self._slow(started))
+        # The call already happened: a bookkeeping failure must never replace its result.
+        try:
+            self._success(generation, trial, self._slow(started))
+        except Exception:
+            self._log.exception("circuit outcome bookkeeping failed; returning the result")
         return result
 
     async def _acall(self, func: Callable[..., Any], args: Any, kwargs: Any) -> Any:
@@ -750,7 +772,10 @@ class CircuitBreaker:
 
         # Synchronous network admission cannot be abandoned on cancellation: a late
         # successful admission would otherwise strand a half-open trial reservation.
-        if self.backend is not None:
+        local = self._local_answer("admit") if self.backend is not None else None
+        if local is not None:  # answered from the cache: no task, no thread, no await
+            generation, trial = self._admit(local)
+        elif self.backend is not None:
             admission = self._offload("_acquire")
             try:
                 generation, trial = await asyncio.shield(admission)
@@ -768,15 +793,18 @@ class CircuitBreaker:
         except BaseException as exc:
             slow = self._slow(started)
             if self.backend is not None:
-                settlement = self._offload("_settle", generation, trial, exc, slow)
-                _, error, cancelled = await _drain(settlement)
-                if cancelled:
-                    raise asyncio.CancelledError from None
-                if error is not None:
-                    self._log.error(
-                        "circuit outcome bookkeeping failed; preserving original error",
-                        exc_info=(type(error), error, error.__traceback__),
-                    )
+                # A failure always reaches the store; an uncounted exception may release a
+                # trial slot that the cache can settle locally.
+                if self._counted(exc) or self._local_answer("neutral", generation, trial) is None:
+                    settlement = self._offload("_settle", generation, trial, exc, slow)
+                    _, error, cancelled = await _drain(settlement)
+                    if cancelled:
+                        raise asyncio.CancelledError from None
+                    if error is not None:
+                        self._log.error(
+                            "circuit outcome bookkeeping failed; preserving original error",
+                            exc_info=(type(error), error, error.__traceback__),
+                        )
             else:
                 try:
                     self._settle(generation, trial, exc, slow)
@@ -787,14 +815,22 @@ class CircuitBreaker:
             raise
         slow = self._slow(started)
         if self.backend is not None:
-            success = self._offload("_success", generation, trial, slow)
-            _, error, cancelled = await _drain(success)
-            if cancelled:
-                raise asyncio.CancelledError
-            if error is not None:
-                raise error
+            if self._local_answer("success", generation, trial, slow) is None:
+                success = self._offload("_success", generation, trial, slow)
+                _, error, cancelled = await _drain(success)
+                if cancelled:
+                    raise asyncio.CancelledError
+                if error is not None:
+                    # The call already happened: log, never replace its result.
+                    self._log.error(
+                        "circuit outcome bookkeeping failed; returning the result",
+                        exc_info=(type(error), error, error.__traceback__),
+                    )
         else:
-            self._success(generation, trial, slow)
+            try:
+                self._success(generation, trial, slow)
+            except Exception:
+                self._log.exception("circuit outcome bookkeeping failed; returning the result")
         return result
 
     def __call__(self, func: F) -> F:

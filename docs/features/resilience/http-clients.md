@@ -61,7 +61,9 @@ assert not should_retry("GET", {}, status=404)
 | `methods` | `IDEMPOTENT_METHODS` | Methods safe to repeat |
 | `retry_on` | `ConnectionError`, `TimeoutError`, `OSError` | Transport error types |
 | `retry_on_names` | httpx / requests / aiohttp class names | Matched along the exception's MRO, so the libraries are never imported |
-| `respect_retry_after` | `True` | Use `Retry-After` as the exact wait |
+| `respect_retry_after` | `True` | Use `Retry-After` as the wait (a lower bound, plus up to 10% jitter) |
+| `hint_jitter` | `None` (0.1) | Proportional jitter on a `Retry-After` wait; `0` makes it exact. Finite, `>= 0` |
+| `min_delay` | `0.0` | Minimum for a `Retry-After` wait, in seconds. Finite, `>= 0` |
 | `max_retry_after` | `60` | A longer `Retry-After` means: stop and hand back the response |
 | `budget` | `None` | A shared [`RetryBudget`](retry.md) |
 | `idempotency_header` | `"Idempotency-Key"` | Header that makes any method retryable (`None` disables) |
@@ -131,7 +133,7 @@ mount_policy(session, policy)
 - 5xx responses and transport errors count as breaker failures; 4xx never do. `breaker=True`
   builds a default breaker (5 failures, 30 s) that uses `configure(shared=...)` when set, so
   every worker shares it.
-- A `429` with `Retry-After` pauses later calls to that host (if a `limiter` is set) instead of
+- A `429` with `Retry-After` pauses later calls to that host instead of
   letting them fail; a wait longer than `max_retry_after` or the deadline raises
   `RateLimitExceeded`.
 - `connect_timeout` / `read_timeout` apply only where the caller set none (`requests` has none
@@ -139,7 +141,12 @@ mount_policy(session, policy)
   [deadline](../resilience/timeout.md).
 - Without `per_host`, pass ready-made objects and every host shares them. With it, pass
   factories `name -> object` (a ready-made object is rejected so state is never shared by
-  accident).
+  accident). `max_hosts` defaults to 1000 and bounds remembered host guards and pauses.
+  An evicted host gets fresh local guards on its next request.
+- With `shared=` set to a Redis client, policies check the shared 429 pause before
+  each attempt. A shorter `Retry-After` cannot shorten a pause already in Redis. A
+  store failure leaves the local pause in effect. Use `limiter={"calls": 50, "period": 1}` and
+  `bulkhead={"max_concurrent": 8}` to build guards backed by the same Redis client.
 - `RetryTransport`, `AsyncRetryTransport` and `mount_retries` stay as thin retry-only wrappers.
 
 ## aiohttp and hand-written clients
@@ -183,7 +190,7 @@ async def put_item(session: aiohttp.ClientSession, item_id: int, data: dict):
 
 ## Retry-After
 
-When a response carries `Retry-After` (seconds or an HTTP date) that value is the wait, exactly, with no backoff or jitter added. If it exceeds `max_retry_after` the server is asking for longer than you are willing to wait, so retrying stops and the response is returned for the caller to handle.
+When a response carries `Retry-After` (seconds or an HTTP date) that value is a lower bound for the wait, with up to 10% jitter added so clients do not retry in lockstep. A value of zero waits 50 ms. Set `hint_jitter=0` for the exact header value, or `min_delay` for a larger floor. The wait never exceeds `max_retry_after`. If it exceeds `max_retry_after` the server is asking for longer than you are willing to wait, so retrying stops and the response is returned for the caller to handle.
 
 ```python
 from python_wrap.http import HttpRetryPolicy, retry_delay
@@ -193,7 +200,7 @@ class Resp:
         self.headers = {"Retry-After": value}
 
 policy = HttpRetryPolicy(max_retry_after=30)
-assert retry_delay(Resp("5"), 1, policy) == 5.0
+assert 5.0 <= retry_delay(Resp("5"), 1, policy) <= 5.5
 assert retry_delay(Resp("3600"), 1, policy) is None
 ```
 

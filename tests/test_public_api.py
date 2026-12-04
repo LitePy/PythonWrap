@@ -64,13 +64,14 @@ def test_decorators_preserve_metadata_and_async_nature():
         assert inspect.signature(wrapped) == inspect.signature(coro)
 
 
-def test_moved_llm_and_agent_names_still_work_with_a_deprecation_warning():
-    from python_wrap import llm
+def test_removed_llm_and_agent_names_require_submodule_imports():
+    from python_wrap.agents import RunGuard
+    from python_wrap.llm import Budget
 
-    with pytest.warns(DeprecationWarning, match="python_wrap.llm"):
-        assert python_wrap.Budget is llm.Budget
-    assert "Budget" not in python_wrap.__all__
-    assert "Budget" in dir(python_wrap)
-    assert python_wrap.mcp_guard.__module__ == "python_wrap.mcp_guard"  # stays a function
-    with pytest.raises(AttributeError):
-        python_wrap.no_such_name  # noqa: B018
+    assert Budget.__module__ == "python_wrap.llm"
+    assert RunGuard.__module__ == "python_wrap.agents"
+    for name in ("Budget", "RunGuard", "guard_openai", "fake_llm", "traced_llm"):
+        assert name not in dir(python_wrap)
+        with pytest.raises(AttributeError):
+            getattr(python_wrap, name)
+    assert python_wrap.mcp_guard.__module__ == "python_wrap.mcp_guard"

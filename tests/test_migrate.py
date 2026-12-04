@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from python_wrap.migrate import main, migrate_source
+from python_wrap.testing import fake_clock
 
 TENACITY_IMPORT = (
     "from tenacity import retry, stop_after_attempt, stop_after_delay, wait_fixed, "
@@ -33,36 +34,36 @@ def _rewrite(decorator: str, imports: str = TENACITY_IMPORT) -> str:
     [
         (
             "@retry(stop=stop_after_attempt(3), wait=wait_fixed(2))",
-            "@retry(max_attempts=3, delay=2, backoff=1)",
+            "@retry(max_attempts=3, delay=2, backoff=1, max_delay=None, jitter=0)",
         ),
         (
             "@retry(stop=stop_after_attempt(5) | stop_after_delay(30), wait=wait_fixed(1))",
-            "@retry(max_attempts=5, delay=1, backoff=1, max_time=30)",
+            "@retry(max_attempts=5, delay=1, backoff=1, max_delay=None, jitter=0, max_time=30)",
         ),
         (
             "@retry(stop=stop_after_attempt(4), wait=wait_exponential(multiplier=2, max=60))",
-            "@retry(max_attempts=4, delay=2, backoff=2, max_delay=60)",
+            "@retry(max_attempts=4, delay=2, backoff=2, max_delay=60, jitter=0)",
         ),
         (
             "@retry(stop=stop_after_attempt(4), "
             "wait=wait_exponential(multiplier=1, min=4, max=10))",
-            "@retry(max_attempts=4, delay=4, backoff=2, max_delay=10)",
+            "@retry(max_attempts=4, delay=4, backoff=2, max_delay=10, jitter=0)",
         ),
         (
             "@retry(stop=stop_after_attempt(4), wait=wait_exponential(exp_base=3))",
-            "@retry(max_attempts=4, delay=1, backoff=3)",
+            "@retry(max_attempts=4, delay=1, backoff=3, max_delay=None, jitter=0)",
         ),
         (
             "@retry(stop=stop_after_attempt(2), wait=wait_random(1, 3))",
-            "@retry(max_attempts=2, delay=1, backoff=1, jitter=2)",
+            "@retry(max_attempts=2, delay=1, backoff=1, max_delay=None, jitter=2)",
         ),
         (
             "@retry(stop=stop_after_attempt(2), wait=wait_fixed(2) + wait_random(0, 1))",
-            "@retry(max_attempts=2, delay=2, backoff=1, jitter=1)",
+            "@retry(max_attempts=2, delay=2, backoff=1, max_delay=None, jitter=1)",
         ),
         (
             "@retry(stop=stop_after_attempt(2), wait=wait_fixed(2) + wait_random(1, 3))",
-            "@retry(max_attempts=2, delay=3, backoff=1, jitter=2)",
+            "@retry(max_attempts=2, delay=3, backoff=1, max_delay=None, jitter=2)",
         ),
         (
             "@retry(stop=stop_after_attempt(6), "
@@ -76,7 +77,8 @@ def _rewrite(decorator: str, imports: str = TENACITY_IMPORT) -> str:
         (
             "@retry(stop=stop_after_attempt(3), wait=wait_fixed(1), "
             "retry=retry_if_exception_type(ConnectionError))",
-            "@retry(on=ConnectionError, max_attempts=3, delay=1, backoff=1)",
+            "@retry(on=ConnectionError, max_attempts=3, delay=1, backoff=1, "
+            "max_delay=None, jitter=0)",
         ),
         (
             "@retry(stop=stop_after_attempt(3), retry=retry_if_exception_type((A, B)))",
@@ -102,13 +104,13 @@ def _rewrite(decorator: str, imports: str = TENACITY_IMPORT) -> str:
         ),
         (
             "@retry(wait=wait_fixed(1))",
-            "@retry(max_attempts=None, delay=1, backoff=1)",
+            "@retry(max_attempts=None, delay=1, backoff=1, max_delay=None, jitter=0)",
         ),
         ("@retry", "@retry(max_attempts=None, delay=0, backoff=1)"),
         ("@retry()", "@retry(max_attempts=None, delay=0, backoff=1)"),
         (
             "@retry(stop=stop_never, wait=wait_fixed(1))",
-            "@retry(max_attempts=None, delay=1, backoff=1)",
+            "@retry(max_attempts=None, delay=1, backoff=1, max_delay=None, jitter=0)",
         ),
     ],
 )
@@ -127,7 +129,7 @@ def test_tenacity_module_attribute_and_alias_forms() -> None:
     assert result.text == (
         "from python_wrap import retry\n"
         "\n"
-        "@retry(max_attempts=3, delay=1, backoff=1)\n"
+        "@retry(max_attempts=3, delay=1, backoff=1, max_delay=None, jitter=0)\n"
         "def f(): ...\n"
     )
     aliased = migrate_source(
@@ -170,32 +172,38 @@ def test_long_decorator_is_wrapped() -> None:
     [
         (
             "@backoff.on_exception(backoff.expo, ConnectionError, max_tries=5, jitter=None)",
-            "@retry(on=ConnectionError, max_attempts=5, delay=1, backoff=2)",
+            "@retry(on=ConnectionError, max_attempts=5, delay=1, backoff=2, "
+            "max_delay=None, jitter=0)",
         ),
         (
             "@backoff.on_exception(backoff.expo, (A, B), max_tries=3, max_time=60, "
             "factor=2, base=3, max_value=30, jitter=None)",
-            "@retry(on=(A, B), max_attempts=3, delay=2, backoff=3, max_delay=30, max_time=60)",
+            "@retry(on=(A, B), max_attempts=3, delay=2, backoff=3, "
+            "max_delay=30, jitter=0, max_time=60)",
         ),
         (
             "@backoff.on_exception(backoff.constant, OSError, interval=4, max_tries=2, "
             "jitter=None)",
-            "@retry(on=OSError, max_attempts=2, delay=4, backoff=1)",
+            "@retry(on=OSError, max_attempts=2, delay=4, backoff=1, max_delay=None, jitter=0)",
         ),
         (
             "@backoff.on_exception(backoff.expo, OSError, jitter=None)",
-            "@retry(on=OSError, max_attempts=None, delay=1, backoff=2)",
+            "@retry(on=OSError, max_attempts=None, delay=1, backoff=2, max_delay=None, jitter=0)",
         ),
         (
             "@backoff.on_predicate(backoff.constant, interval=3, max_tries=4, jitter=None)",
-            "@retry(on=(), max_attempts=4, delay=3, backoff=1, "
-            "retry_if_result=lambda result: not result)",
+            "@"
+            "retry(\n    on=(),\n    max_attempts=4,\n    delay=3,\n    backoff=1,\n"
+            "    max_delay=None,\n"
+            "    jitter=0,\n    retry_if_result=lambda result: not result,\n)",
         ),
         (
             "@backoff.on_predicate(backoff.expo, lambda r: r.status == 429, max_tries=4, "
             "jitter=None)",
-            "@retry(on=(), max_attempts=4, delay=1, backoff=2, "
-            "retry_if_result=lambda r: r.status == 429)",
+            "@"
+            "retry(\n    on=(),\n    max_attempts=4,\n    delay=1,\n    backoff=2,\n"
+            "    max_delay=None,\n"
+            "    jitter=0,\n    retry_if_result=lambda r: r.status == 429,\n)",
         ),
     ],
 )
@@ -218,7 +226,8 @@ def test_backoff_from_import_form() -> None:
         "def f(): ...\n"
     )
     assert result.text.startswith("from python_wrap import retry\n")
-    assert "@retry(on=OSError, max_attempts=2, delay=1, backoff=2)" in result.text
+    expected = "@retry(on=OSError, max_attempts=2, delay=1, backoff=2, max_delay=None, jitter=0)"
+    assert expected in result.text
 
 
 @pytest.mark.parametrize(
@@ -482,7 +491,8 @@ SAMPLE = (
     "def f(): ...\n"
 )
 REWRITTEN = (
-    "from python_wrap import retry\n\n@retry(max_attempts=3, delay=2, backoff=1)\ndef f(): ...\n"
+    "from python_wrap import retry\n\n@retry(max_attempts=3, delay=2, backoff=1, "
+    "max_delay=None, jitter=0)\ndef f(): ...\n"
 )
 
 
@@ -514,7 +524,7 @@ def test_cli_diff_prints_unified_diff_without_writing(
     out = capsys.readouterr().out
     assert "--- a/" in out and "+++ b/" in out
     assert "-from tenacity import" in out
-    assert "+@retry(max_attempts=3, delay=2, backoff=1)" in out
+    assert "+@retry(max_attempts=3, delay=2, backoff=1, max_delay=None, jitter=0)" in out
     assert (root / "pkg" / "a.py").read_text() == SAMPLE
 
 
@@ -695,3 +705,17 @@ def test_llm_loop_cli_dry_run_diff_and_write(
     assert target.read_text() == original
     assert main(["--write", str(target)]) == 0
     assert target.read_text() == (_FIXTURES / "sync_anthropic_after.txt").read_text()
+
+
+def test_migrated_fixed_wait_keeps_its_schedule() -> None:
+    source = (
+        "from tenacity import retry, stop_after_attempt, wait_fixed\n"
+        "@retry(stop=stop_after_attempt(3), wait=wait_fixed(60))\n"
+        "def f():\n"
+        "    raise ConnectionError\n"
+    )
+    namespace: dict[str, object] = {}
+    exec(migrate_source(source).text, namespace)
+    with fake_clock() as clock, pytest.raises(ConnectionError):
+        namespace["f"]()  # type: ignore[operator]
+    assert clock.sleeps == [60, 60]  # not jittered, not capped at the 30 s default

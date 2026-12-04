@@ -40,7 +40,7 @@ from types import TracebackType
 from typing import Any, Literal, cast
 from urllib.parse import parse_qsl, quote, urlsplit
 
-from python_wrap import _core
+from python_wrap import _core, _fork
 from python_wrap.errors import PythonWrapError
 from python_wrap.redaction import MASK, is_sensitive, redact
 
@@ -250,7 +250,7 @@ class _Tee:
         self._chunks: list[bytes] = []
         self._complete = False
         self._done = False
-        self._lock = threading.Lock()
+        self._lock = _fork.ForkSafeLock()
 
     def _settle(self) -> None:
         with self._lock:
@@ -467,7 +467,7 @@ class Cassette:
         self.redact_responses = redact_responses
         self._secrets = tuple(s for s in secrets if isinstance(s, str) and len(s) >= 4)
         self.allow_repeat, self.autosave = allow_repeat, autosave
-        self._lock = threading.RLock()
+        self._lock = _fork.ForkSafeRLock()
         self._entries: list[dict[str, Any]] = []
         self._used: set[int] = set()
         self.recorded = 0

@@ -41,7 +41,7 @@ def fetch(): ...
 """
 result = migrate_source(source)
 print(result.text)
-assert "@retry(max_attempts=5, delay=1, backoff=2, max_delay=30)" in result.text
+assert "@retry(max_attempts=5, delay=1, backoff=2, max_delay=30, jitter=0)" in result.text
 assert result.unsupported == []
 assert result.changes[0].line == 3
 ```
@@ -49,6 +49,8 @@ assert result.changes[0].line == 3
 `MigrationResult` has `text` (the new source), `changes` (a `Change` per rewritten decorator, with `before`, `after` and `notes`) and `unsupported` (`Unsupported(line, col, message)` findings). Running the tool again on its own output changes nothing.
 
 ## What it rewrites
+
+`retry` jitters and caps waits at 30 s by default. When the source waits between attempts, the tool also writes `jitter=0` and `max_delay=None` wherever the source set neither, so the schedule does not change. The tables below leave those two out.
 
 ### tenacity `@retry(...)` and `@tenacity.retry(...)`
 

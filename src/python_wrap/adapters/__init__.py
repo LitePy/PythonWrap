@@ -37,8 +37,10 @@ if TYPE_CHECKING:
     from python_wrap.adapters.anthropic import GuardedAnthropic, guard_anthropic
     from python_wrap.adapters.langchain import (
         GuardedChatModel,
+        GuardedEmbeddings,
         PythonWrapCallback,
         guard_chat_model,
+        guard_embeddings,
     )
     from python_wrap.adapters.openai import GuardedOpenAI, guard_openai
 
@@ -61,8 +63,10 @@ _EXPORTS: dict[str, str] = {
     "GuardedAnthropic": "anthropic",
     "guard_anthropic": "anthropic",
     "GuardedChatModel": "langchain",
+    "GuardedEmbeddings": "langchain",
     "PythonWrapCallback": "langchain",
     "guard_chat_model": "langchain",
+    "guard_embeddings": "langchain",
 }
 
 __all__ = [
@@ -71,6 +75,7 @@ __all__ = [
     "GuardedAnthropic",
     "GuardedChatModel",
     "GuardedClient",
+    "GuardedEmbeddings",
     "GuardedOpenAI",
     "PromptCacheWarning",
     "PythonWrapCallback",
@@ -79,6 +84,7 @@ __all__ = [
     "StreamedToolCall",
     "guard_anthropic",
     "guard_chat_model",
+    "guard_embeddings",
     "guard_openai",
     "no_sdk_retries",
     "resume_safe",

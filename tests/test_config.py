@@ -44,6 +44,7 @@ def test_defaults_and_get_config_is_a_copy() -> None:
         "backend_errors": None,
         "shared": None,
         "cache_codec": None,
+        "live": False,
     }
     cfg["retry"]["delay"] = 5
     assert get_config()["retry"] == {}
@@ -75,7 +76,7 @@ def test_validation() -> None:
 
 
 def test_retry_defaults_apply_and_explicit_wins(fake_clock: FakeClock) -> None:
-    configure(retry={"max_attempts": 5, "delay": 0.5, "backoff": 2.0})
+    configure(retry={"max_attempts": 5, "delay": 0.5, "backoff": 2.0, "jitter": 0})
     f = Flaky(3)
     assert retry(f)() == "ok"
     assert fake_clock.sleeps == [0.5, 1.0, 2.0]
@@ -122,7 +123,7 @@ def test_retry_default_none_disables_log(caplog: pytest.LogCaptureFixture) -> No
 
 
 def test_retrying_uses_defaults(fake_clock: FakeClock) -> None:
-    configure(retry={"max_attempts": 2, "delay": 4})
+    configure(retry={"max_attempts": 2, "delay": 4, "jitter": 0})
     f = Flaky(10)
     with pytest.raises(ValueError):
         for attempt in retrying():
@@ -250,7 +251,7 @@ def test_redact_extra_with_explicit_redact(caplog: pytest.LogCaptureFixture) -> 
 def test_retry_respects_deadline(fake_clock: FakeClock) -> None:
     f = Flaky(100)
     with deadline(5), pytest.raises(ValueError):
-        retry(f, max_attempts=None, delay=2)()
+        retry(f, max_attempts=None, delay=2, backoff=1, jitter=0)()
     # sleeps 2, 2 (t=4); the next 2s would run past the 5s deadline
     assert fake_clock.sleeps == [2, 2]
     assert f.calls == 3
@@ -266,7 +267,7 @@ def test_retry_deadline_already_expired(fake_clock: FakeClock) -> None:
 
 def test_retry_without_deadline_unchanged(fake_clock: FakeClock) -> None:
     f = Flaky(2)
-    assert retry(f, delay=100)() == "ok"
+    assert retry(f, delay=100, backoff=1, jitter=0, max_delay=None)() == "ok"
     assert fake_clock.sleeps == [100, 100]
 
 
@@ -275,7 +276,7 @@ def test_async_retry_respects_deadline(fake_clock: FakeClock) -> None:
 
     f = Flaky(100)
 
-    @retry(max_attempts=None, delay=2)
+    @retry(max_attempts=None, delay=2, backoff=1, jitter=0)
     async def call() -> str:
         return f()
 
@@ -291,7 +292,34 @@ def test_async_retry_respects_deadline(fake_clock: FakeClock) -> None:
 def test_retrying_block_respects_deadline(fake_clock: FakeClock) -> None:
     f = Flaky(100)
     with deadline(1), pytest.raises(ValueError):
-        for attempt in retrying(max_attempts=None, delay=2):
+        for attempt in retrying(max_attempts=None, delay=2, backoff=1, jitter=0):
             with attempt:
                 f()
     assert f.calls == 1
+
+
+def test_live_retry_defaults_refresh_existing_decorators() -> None:
+    calls = []
+    explicit_calls = []
+
+    @retry(delay=0)
+    def fails() -> None:
+        calls.append(1)
+        raise ConnectionError
+
+    @retry(max_attempts=1, delay=0)
+    def explicit() -> None:
+        explicit_calls.append(1)
+        raise ConnectionError
+
+    with configured(live=True, retry={"max_attempts": 2}):
+        with pytest.raises(ConnectionError):
+            fails()
+        with pytest.raises(ConnectionError):
+            explicit()
+        configure(retry={"max_attempts": 1})
+        with pytest.raises(ConnectionError):
+            fails()
+
+    assert len(calls) == 3
+    assert len(explicit_calls) == 1

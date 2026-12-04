@@ -24,29 +24,33 @@ import math
 import pickle
 import random
 import re
-import threading
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Hashable
 from typing import Any, Protocol, TypeVar, runtime_checkable
 
 from python_wrap import _core, _fork
-from python_wrap._backend import BackendMonitor
-from python_wrap._runtime import digest, stable_digest
+from python_wrap._backend import BackendMonitor, resolve_mode
+from python_wrap._runtime import name_digest, stable_digest
 from python_wrap.caching import (
-    _TAG_PREFIX,
     CacheInfo,
     _async_tag_clients,
     _async_tag_store_owners,
     _await_shared,
-    _decode,
     _exception_types,
     _make_key_builder,
     _register_tag_client,
     _shared_future,
     _tag_versions,
+    _tag_versions_async,
     _ttl_seconds,
 )
-from python_wrap.stores import KEY_FORMAT, InvalidSignature, json_codec
+from python_wrap.stores import (
+    KEY_FORMAT,
+    InvalidSignature,
+    _json_dumps,
+    json_codec,
+    resolve_codec,
+)
 
 __all__ = [
     "AsyncCacheStore",
@@ -168,18 +172,17 @@ class AsyncRedisStore:
     ``clear()`` that scans only this namespace and deletes in bounded batches (UNLINK
     where available).
 
-    Warning:
-        The default serializer is pickle. Only use it with a Redis instance you fully
-        trust; pass ``dumps``/``loads`` from `json_codec` otherwise.
-
     Args:
         client: A ``redis.asyncio`` client (awaitable get/set/delete, optionally unlink,
             and an async-iterator ``scan_iter``).
         prefix: A nonempty namespace unique to one cached function.
-        dumps: Serializer for entries; defaults to pickle.
+        dumps: Serializer for entries; defaults to JSON when neither hook is given.
         loads: Deserializer matching dumps.
         key_format: Optional function turning a cache key into a stable external key.
-        fail_open: Treat backend errors as misses/no-ops and log them, rather than raise.
+        on_backend_error: ``"allow"`` (a miss; writes are dropped), ``"raise"`` or ``"local"``
+            (same as ``"allow"`` for a cache). Defaults to ``configure(backend_errors=)``, then
+            ``"allow"``. Every error emits ``backend.error``.
+            is ``"raise"``. Ignored when ``on_backend_error`` is given.
 
     Raises:
         ValueError: If ``prefix`` is empty.
@@ -193,7 +196,7 @@ class AsyncRedisStore:
         dumps: Callable[[Any], bytes] | None = None,
         loads: Callable[[bytes], Any] | None = None,
         key_format: Callable[[Hashable], str] | None = None,
-        fail_open: bool = True,
+        on_backend_error: str | None = None,
         retry_backend_after: float = 1.0,
         version: int | None = None,
     ) -> None:
@@ -206,23 +209,16 @@ class AsyncRedisStore:
         if dumps is None and loads is None:
             from python_wrap.config import get_config
 
-            codec = get_config().get("cache_codec")
-            if codec is None:
-                import warnings
-
-                warnings.warn(
-                    "implicit pickle cache codec is deprecated; pass a codec",
-                    DeprecationWarning,
-                    stacklevel=2,
-                )
-                codec = (pickle.dumps, pickle.loads)
-            dumps, loads = codec
+            dumps, loads = resolve_codec(get_config().get("cache_codec") or "json")
         self.client, self.prefix = client, prefix + (f"v{version}:" if version else "")
         self.dumps, self.loads = dumps or pickle.dumps, loads or pickle.loads
-        self.key_format, self.fail_open = key_format, fail_open
-        self._monitor = BackendMonitor(
-            "cache", prefix, "allow" if fail_open else "raise", retry_backend_after
-        )
+        # Plain pickle on a shared store: doctor reports it (PW026).
+        self.implicit_pickle = self.dumps is pickle.dumps
+        mode = resolve_mode(on_backend_error, "allow")
+        mode = "allow" if mode == "local" else mode  # a miss is already the local answer
+        self.key_format, self.on_backend_error = key_format, mode
+        self.fail_open = mode != "raise"  # derived; idempotency and web read it
+        self._monitor = BackendMonitor("cache", prefix, mode, retry_backend_after)
 
     def _key(self, key: Hashable) -> str:
         if self.key_format:
@@ -235,35 +231,43 @@ class AsyncRedisStore:
     async def get(self, key: Hashable, /) -> Any | None:
         """Return a decoded entry, or None on a miss."""
 
-        async def read() -> Any:
-            value = await self.client.get(self._key(key))
-            if value is None:
-                return None
-            try:
-                return self.loads(value)
-            except InvalidSignature:
-                _core.emit("cache.rejected", self.prefix, reason="signature")
-                return None
+        # Key building and codec work stay outside the backend monitor (see RedisStore.get).
+        name = self._key(key)
 
-        return await self._run(read)
+        async def read() -> Any:
+            return await self.client.get(name)
+
+        value = await self._run(read)
+        if value is None:
+            return None
+        try:
+            return self.loads(value)
+        except InvalidSignature:
+            _core.emit("cache.rejected", self.prefix, reason="signature")
+        except Exception:
+            _core.emit("cache.rejected", self.prefix, reason="decode")
+        return None
 
     async def set(self, key: Hashable, entry: Any, ttl: float | None, /) -> None:
         """Store an entry with millisecond TTL precision."""
         if ttl is not None and ttl <= 0:
             await self.delete(key)
             return
+        name = self._key(key)
+        payload = self.dumps(entry)
         options = {} if ttl is None else {"px": max(1, math.ceil(ttl * 1000))}
 
         async def write() -> None:
-            await self.client.set(self._key(key), self.dumps(entry), **options)
+            await self.client.set(name, payload, **options)
 
         await self._run(write)
 
     async def delete(self, key: Hashable, /) -> bool:
         """Delete one entry; report whether it existed."""
+        name = self._key(key)
 
         async def remove() -> Any:
-            return await self.client.delete(self._key(key))
+            return await self.client.delete(name)
 
         return bool(await self._run(remove, False))
 
@@ -421,7 +425,7 @@ def amemoize(
     logger: _core.LoggerLike = None,
     lock: Any = None,
     lock_ttl: float = 30,
-    lock_wait: float = 5,
+    lock_wait: float | None = 5,
     tags: Callable[..., Any] | None = None,
     ttl_jitter: float = 0.0,
 ) -> Callable[[F], F]:
@@ -461,7 +465,7 @@ def amemoize(
             process computes a missing key, the others wait up to ``lock_wait`` and read
             the store again. Stale refreshes take it without waiting. Needs ``store``.
         lock_ttl: Seconds the stampede lease lives (renewed while computing).
-        lock_wait: Seconds a process waits for another's computation.
+        lock_wait: Seconds to wait for another process, or None to wait for its lease.
         tags: ``tags(*args, **kwargs)`` returning tag names; see
             `python_wrap.caching.invalidate_tags` and ``ainvalidate_tags``.
         ttl_jitter: Shorten each ttl by a random share up to this (0 to 1).
@@ -513,7 +517,9 @@ def amemoize(
     if not 0 <= ttl_jitter < 1:
         raise ValueError("ttl_jitter must be in [0, 1)")
     tag_client: Any = getattr(store, "client", None) if tags is not None else None
-    tag_async = tag_client is not None and _core.is_async(tag_client.get)
+    tag_async = tag_client is not None and (
+        isinstance(store, AsyncRedisStore) or _core.is_async(tag_client.get)
+    )
     if tag_async:
         _register_tag_client(_async_tag_clients, _async_tag_store_owners, tag_client, store)
     elif tag_client is not None:
@@ -524,13 +530,13 @@ def amemoize(
     async def versions(names: list[str]) -> dict[str, str] | None:
         if not tag_async:
             return _tag_versions(names, tag_client)
-        try:
-            return {n: _decode(await tag_client.get(_TAG_PREFIX + digest(n))) for n in names}
-        except Exception:  # unknown versions read as a miss
-            return None
+        return await _tag_versions_async(names, tag_client)
 
     stale_s = _ttl_seconds(stale_ttl)
     exc_types = _exception_types(cache_exceptions)
+    codec_store = store.store if isinstance(store, ThreadedStore) else store
+    if exc_types and getattr(codec_store, "dumps", None) is _json_dumps:
+        raise TypeError("cache_exceptions requires a codec that can serialize exceptions")
     exc_ttl = _ttl_seconds(exception_ttl) if exception_ttl is not None else ttl
 
     def decorate(func: F) -> F:
@@ -539,8 +545,9 @@ def amemoize(
         backend: AsyncCacheStore = store if store is not None else AsyncMemoryStore()
         build_key = _make_key_builder(func, False, key)
         name = _core.qualname(func)
+        lease_monitor = BackendMonitor("lease", name, "allow") if lock is not None else None
         hits = misses = 0
-        stats_lock = threading.Lock()
+        stats_lock = _fork.ForkSafeLock()
         inflight: dict[tuple[int, Hashable], asyncio.Future[Any]] = {}
         background: set[asyncio.Future[Any]] = set()  # strong refs to refresh tasks
 
@@ -569,6 +576,8 @@ def amemoize(
                 _core.emit("cache.hit" if hit else "cache.miss", name)
 
         async def save(k: Hashable, value: Any, is_exc: bool, tv: Any = None) -> None:
+            if tags is not None and tv is None:
+                return
             life = exc_ttl if is_exc else ttl
             if ttl_jitter and life:
                 life *= 1 - random.random() * ttl_jitter  # nosec B311 - not security
@@ -598,24 +607,35 @@ def amemoize(
             from python_wrap.coordination import Lease
 
             return Lease(
-                f"amemo:{digest(name)}:{stable_digest(k)}",
+                f"amemo:{name_digest(name)}:{stable_digest(k)}",
                 backend=lock,
                 ttl=lock_ttl,
                 wait=wait,
                 timeout=lock_wait if wait else None,
+                on_backend_error="allow",
+                _monitor=lease_monitor,
             )
 
         async def compute(k: Hashable, args: Any, kwargs: Any, refreshing: bool = False) -> Any:
             """Compute and store, once across processes when ``lock`` is set."""
             if lock is None:
                 return await run(k, args, kwargs)
-            from python_wrap.coordination import AlreadyRunning
+            from python_wrap.coordination import AlreadyRunning, _held_async
 
             lease = lease_for(k, not refreshing)
             try:
                 await lease.__aenter__()
             except AlreadyRunning:
-                lease = None
+                found, value, is_exc, _ = await read(k)
+                if found:
+                    if is_exc:
+                        raise value from None
+                    return value
+                if not refreshing and await _held_async(lease.backend, lease.key):
+                    lease.timeout = None
+                    await lease.__aenter__()
+                else:
+                    lease = None
             try:
                 if lease is None or not refreshing:
                     found, value, is_exc, stale = await read(k)
