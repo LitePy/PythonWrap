@@ -60,6 +60,7 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 - Cache decorators back off lease requests during a store outage and emit a recovery event
   when the lease backend responds again.
 - Signed-pickle codec configuration reads its signing secret on Windows as well as POSIX.
+- The local fallback for a shared bulkhead enforces capacity under concurrent admission.
 - Failed transactional idempotent calls remove their own unfinished claim.
 - Rebuilding LangChain provider models drops the original SDK clients so their retries
   are disabled while preserving the API settings and HTTP transports.

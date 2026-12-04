@@ -630,12 +630,21 @@ def test_scripts_reload_on_noscript(redis_client):
 
 
 def _limit_worker(path, active, peak, rounds):
-    from python_wrap import Lease, RedisSemaphore
+    from python_wrap import Bulkhead, RedisSemaphore
 
     backend = RedisSemaphore(Client(path), "two-proc:")
+    bulkhead = Bulkhead(
+        2,
+        name="pool",
+        backend=backend,
+        timeout=30,
+        ttl=5,
+        slot_idle=0.03,
+        on_backend_error="raise",
+    )
 
     def one(_):
-        with Lease("pool", backend=backend, limit=2, ttl=5, wait=True, timeout=30):
+        with bulkhead:
             with active.get_lock():
                 active.value += 1
                 peak.value = max(peak.value, active.value)

@@ -78,6 +78,11 @@ of the previous release (its code at HEAD, same interpreter) measured the async 
 93,471 ns and through a thread at 158,961 ns, with the sync row at 3,528 ns. The other rows
 were measured in the same run and are shown as they came out of it.
 
+On the 0.4.2 branch, a quick run on the same hardware with CPython 3.11.16 measured
+`Bulkhead(8, slot_idle=1)` at 1.95 µs per synchronous call and 2.39 µs per native async
+call with the in-memory Redis stand-in. The shared breaker measured 2.19 µs and 2.49 µs
+respectively. Without slot reuse, the bulkhead measured 13.47 µs and 215.93 µs.
+
 Against a real Redis (local server, CPython 3.11, Apple M2 Pro), from
 `python benchmarks/run.py --filter redis --redis-url redis://localhost:6379/0` (needs the
 `redis` package):

@@ -142,6 +142,31 @@ def test_lease_allow_enters_degraded_without_release() -> None:
         pass
 
 
+def test_shared_bulkhead_local_fallback_caps_concurrent_callers() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from python_wrap.errors import BulkheadFull
+
+    bulkhead = Bulkhead(1, name="local-fallback", backend=Dead(), on_backend_error="local")
+    with bulkhead:  # mark the backend unavailable before starting the concurrent callers
+        pass
+    batch = Barrier(8, timeout=5)
+
+    def enter(_: int) -> bool:
+        batch.wait()
+        try:
+            with bulkhead:
+                batch.wait()
+                return True
+        except BulkheadFull:
+            batch.wait()
+            return False
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        assert sum(pool.map(enter, range(8))) == 1
+
+
 def test_bulkhead_queue_error_uses_fallback() -> None:
     class QueueFails:
         """First attempt: the slot is busy. The attempt made while queued: store error."""

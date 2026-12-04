@@ -231,6 +231,7 @@ def cases() -> list[Case]:
         Case("retry+timeout+circuit_breaker", _stack, _stack_async),
         *_shared("circuit_breaker", _shared_breaker, _CLOSED),
         *_shared("Bulkhead(8)", _shared_bulkhead, 1),
+        *_shared("Bulkhead(8, slot_idle=1)", functools.partial(_shared_bulkhead, slot_idle=1), 1),
     ]
     # An async window refuses sync functions, so it has no "via thread" row.
     out.append(
@@ -261,11 +262,7 @@ async def _arun(f: Callable[..., Awaitable[Any]], n: int) -> float:
 
 
 def _time_async(f: Fn, n: int) -> float:
-    loop = asyncio.new_event_loop()
-    try:
-        return loop.run_until_complete(_arun(f, n))
-    finally:
-        loop.close()
+    return asyncio.run(_arun(f, n))
 
 
 def _measure(

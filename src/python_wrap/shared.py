@@ -616,7 +616,7 @@ class SharedBulkhead:
         self._monitor = BackendMonitor("bulkhead", name, on_backend_error, retry_backend_after)
         acquire = getattr(backend, "acquire", None)
         self._async = acquire is not None and _core.is_async(acquire)
-        self._stack: contextvars.ContextVar[tuple[tuple[Lease, object], ...]] = (
+        self._stack: contextvars.ContextVar[tuple[tuple[Lease | None, object], ...]] = (
             contextvars.ContextVar("bulkhead_leases", default=())
         )
         self._lock = _fork.ForkSafeLock()
@@ -646,12 +646,6 @@ class SharedBulkhead:
         if self._monitor.mode == "raise":
             raise exc
 
-    def _local_admit(self, owner: object) -> None:
-        """Store is down: "allow" admits; "local" admits up to this process's capacity."""
-        if self._monitor.mode == "local" and self.active >= self.capacity:
-            raise self._rejected("shared bulkhead full (local fallback)")
-        self._admitted(None, owner)  # type: ignore[arg-type]
-
     def _lease(self) -> Lease:
         return Lease(self.name, backend=self.backend, ttl=self.ttl, limit=self.capacity, wait=False)
 
@@ -667,10 +661,16 @@ class SharedBulkhead:
         if rejected:
             raise self._rejected("shared bulkhead queue full")
 
-    def _admitted(self, lease: Lease, owner: object) -> None:
-        self._stack.set((*self._stack.get(), (lease, owner)))
+    def _admitted(self, lease: Lease | None, owner: object) -> None:
         with self._lock:
-            self._active += 1
+            rejected = (
+                lease is None and self._monitor.mode == "local" and self._active >= self.capacity
+            )
+            if not rejected:
+                self._active += 1
+        if rejected:
+            raise self._rejected("shared bulkhead full (local fallback)")
+        self._stack.set((*self._stack.get(), (lease, owner)))
 
     def _take_idle(self, loop: asyncio.AbstractEventLoop | None) -> Lease | None:
         if not self.slot_idle:
@@ -746,7 +746,7 @@ class SharedBulkhead:
         if (idle := self._take_idle(None)) is not None:
             return self._admitted(idle, threading.get_ident())
         if self._monitor._skipping():
-            return self._local_admit(threading.get_ident())
+            return self._admitted(None, threading.get_ident())
         lease = self._lease()
         try:
             self._enter(lease)
@@ -754,7 +754,7 @@ class SharedBulkhead:
             raise
         except Exception as exc:  # a store error, first attempt or while queued
             self._store_down(exc)
-            return self._local_admit(threading.get_ident())
+            return self._admitted(None, threading.get_ident())
         self._monitor.succeeded()
         self._admitted(lease, threading.get_ident())
 
@@ -797,7 +797,7 @@ class SharedBulkhead:
         if (idle := self._take_idle(asyncio.get_running_loop())) is not None:
             return self._admitted(idle, asyncio.current_task())
         if self._monitor._skipping():
-            return self._local_admit(asyncio.current_task())
+            return self._admitted(None, asyncio.current_task())
         lease = self._lease()
         try:
             await self._aenter(lease)
@@ -805,7 +805,7 @@ class SharedBulkhead:
             raise
         except Exception as exc:  # a store error, first attempt or while queued
             self._store_down(exc)
-            return self._local_admit(asyncio.current_task())
+            return self._admitted(None, asyncio.current_task())
         self._monitor.succeeded()
         self._admitted(lease, asyncio.current_task())
 
