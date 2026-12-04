@@ -71,7 +71,7 @@ from python_wrap.testing import fake_clock
 
 calls = []
 
-@retry(max_attempts=4, delay=1.0, backoff=2, on=ConnectionError)
+@retry(max_attempts=4, delay=1.0, backoff=2, jitter=0, on=ConnectionError)
 def flaky() -> str:
     calls.append(1)
     if len(calls) < 4:
@@ -211,7 +211,7 @@ from python_wrap import _core, retry
 sleeps: list[float] = []
 calls = []
 
-@retry(max_attempts=4, delay=1.0, backoff=2, on=ConnectionError)
+@retry(max_attempts=4, delay=1.0, backoff=2, jitter=0, on=ConnectionError)
 def flaky() -> str:
     calls.append(1)
     if len(calls) < 4:

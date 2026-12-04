@@ -18,7 +18,7 @@ Example:
     ... )
     >>> print(result.text)
     from python_wrap import retry
-    @retry(max_attempts=3, delay=2, backoff=1)
+    @retry(max_attempts=3, delay=2, backoff=1, max_delay=None, jitter=0)
     def f(): ...
     <BLANKLINE>
 """
@@ -264,6 +264,10 @@ class _Settings:
         self.values[key] = value
 
     def render(self, name: str, indent: str, col: int) -> str:
+        if self.values.get("delay") != "0":
+            # retry() jitters and caps waits by default; the source schedule did neither.
+            self.values.setdefault("jitter", "0")
+            self.values.setdefault("max_delay", "None")
         items = [f"{k}={self.values[k]}" for k in self.ORDER if k in self.values]
         one = f"{name}({', '.join(items)})"
         if col + len(one) + 1 <= _LINE_LIMIT and "\n" not in one:

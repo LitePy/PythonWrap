@@ -499,7 +499,7 @@ from python_wrap import attempt_history, retry
 from python_wrap.testing import fake_clock
 
 
-@retry(max_attempts=3, delay=1, backoff=2, on=ConnectionError)
+@retry(max_attempts=3, delay=1, backoff=2, jitter=0, on=ConnectionError)
 def fetch() -> None:
     raise ConnectionError("refused")
 

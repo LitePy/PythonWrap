@@ -24,7 +24,7 @@ python-wrap's `retry` covers the common tenacity patterns with one decorator and
     ```python
     from python_wrap import retry
 
-    @retry(on=ConnectionError, max_attempts=5, delay=1, backoff=2, max_delay=30)
+    @retry(on=ConnectionError, max_attempts=5, delay=1, backoff=2, max_delay=30, jitter=0)
     def fetch() -> str:
         return "ok"
 
@@ -45,6 +45,8 @@ python-wrap's `retry` covers the common tenacity patterns with one decorator and
 `stop=` is **never** unlimited by default in python-wrap: omitted `max_attempts` means 3. Tenacity's default is to retry forever, so say `max_attempts=None` when you rely on that.
 
 ## Wait strategies
+
+`retry` jitters and caps waits at 30 s by default, tenacity does not. Add `jitter=0` and `max_delay=None` to any row below that does not set them.
 
 | tenacity | python-wrap |
 | --- | --- |

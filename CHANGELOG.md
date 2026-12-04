@@ -75,6 +75,9 @@ replacement APIs and metrics.
 
 ### Fixed
 
+- `python_wrap migrate` writes `jitter=0` and `max_delay=None` for source schedules that set
+  neither, so migrated waits are no longer jittered or capped by the new retry defaults.
+
 - Forked PostgreSQL and SQL Server lock backends preserve the parent's active SQL sessions
   while opening a separate pool in the child.
 - Celery deliveries waiting on an idempotency lease preserve the task retry counter.
