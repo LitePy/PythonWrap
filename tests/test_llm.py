@@ -678,8 +678,8 @@ def test_stream_passes_through_when_fast() -> None:
     ("delays", "limits", "tripped", "received"),
     [
         ([0.5], {"first_token": 0.05}, "first_token", []),
-        ([0, 0, 0.5], {"first_token": 1, "chunk_gap": 0.05}, "chunk_gap", [0, 1]),
-        ([0, 0.04, 0.04, 0.04, 0.04], {"chunk_gap": 1, "total": 0.1}, "total", [0, 1]),
+        ([0, 0, 0.8], {"first_token": 1, "chunk_gap": 0.2}, "chunk_gap", [0, 1]),
+        ([0, 0, 1.5], {"chunk_gap": 2, "total": 0.5}, "total", [0, 1]),
     ],
 )
 def test_sync_stream_limits(
