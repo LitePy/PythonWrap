@@ -105,6 +105,7 @@ def test_lease_and_single_instance_on_real_backend(lock_backend):
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX fork only")
 def test_sql_lock_backend_rebinds_after_fork(lock_backend):
+    import gc
     import multiprocessing
 
     backend, _ = lock_backend
@@ -113,6 +114,7 @@ def test_sql_lock_backend_rebinds_after_fork(lock_backend):
 
     def use_in_child():
         assert not backend.acquire(key, "child", 30)
+        gc.collect()
         assert backend.acquire(key + "-child", "child", 30)
         assert backend.release(key + "-child", "child")
 

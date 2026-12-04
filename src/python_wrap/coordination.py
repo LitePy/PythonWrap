@@ -216,6 +216,9 @@ class AsyncRedisSemaphore(AsyncRedisLock):
     """`AsyncRedisLock` with capacity supplied by Lease(limit=...)."""
 
 
+_inherited_sql_resources: list[tuple[Any, dict[str, tuple[str, Any, Any]]]] = []
+
+
 class _SQLLock:
     dialect: str
 
@@ -234,10 +237,11 @@ class _SQLLock:
         with self._lock:
             if os.getpid() == self._pid:
                 return
-            # Connections opened before the fork belong to the parent: forget them
-            # without closing, and discard pooled sockets the child must not reuse.
-            self._connections = {}
+            # Dropping the last reference can finalize a driver connection from the
+            # child and send protocol traffic on the parent's SQL session.
+            _inherited_sql_resources.append((getattr(self.engine, "pool", None), self._connections))
             dispose(close=False)
+            self._connections = {}
             self._pid = os.getpid()
 
     def _resource(self, key: str) -> Any:
