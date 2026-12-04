@@ -88,7 +88,6 @@ For an actual operation-duration span, keep `@trace(otel=True)` around that oper
 | Rate limit rejected | counter | `pw_rate_limit_rejected_total` | `python_wrap.rate_limit.rejected` |
 | Timeout | counter | `pw_timeouts_total` | `python_wrap.timeouts` |
 | Backend error | counter | `pw_backend_errors_total` | `python_wrap.backend.errors` |
-| Token-window store error | counter | `pw_rate_limit_store_errors_total` | `python_wrap.rate_limit.store_errors` |
 | Limiter wait (seconds) | histogram | `pw_limiter_wait_seconds` | `python_wrap.rate_limit.wait` |
 | Breaker state (0 closed, 1 half-open, 2 open) | observable gauge | `pw_breaker_state` | `python_wrap.circuit.state` |
 | Component health | observable gauge | `pw_health_up` | `python_wrap.health.up` |

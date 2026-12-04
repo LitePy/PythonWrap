@@ -1,4 +1,24 @@
-# Migrating from 0.1 to 0.2
+# Migration guide
+
+## Upgrading to 0.6
+
+- Replace `fail_open=False` with `on_backend_error="raise"` and `fail_open=True`
+  with `on_backend_error="allow"` on Redis cache stores and shared token windows.
+  Keep `"raise"` for stores that record idempotency or side effects.
+- Subscribe to `backend.error` for token-window outages and match `backend="tokens"`.
+  The old event used `op`, while `backend.error` supplies `operation`. Move dashboards
+  from the dedicated store-error counters to `pw_backend_errors_total` (Prometheus)
+  or `python_wrap.backend.errors` (OpenTelemetry), scoped to your window names.
+- Replace `_runtime.digest` with `name_digest` for internal names. Use `stable_digest`
+  for caller-supplied values. Existing cache and coordination keys keep their encoding.
+- Import former package-root AI helpers from their submodules. Use `python_wrap.llm`
+  for `Budget` and `llm_retry`, `python_wrap.agents` for `RunGuard` and `tool`,
+  `python_wrap.genai` for `traced_llm`, and `python_wrap.adapters` for `guard_openai`
+  and `guard_anthropic`. The [API index](../api/index.md) lists the related submodules.
+  Import `fake_llm` from `python_wrap.llm_testing` and `validated` from
+  `python_wrap.llm_validate`.
+
+## Upgrading from 0.1 to 0.2
 
 Version 0.2 is a rewrite of the internals with a handful of deliberate breaking changes. Most v0.1 code keeps working: `from python_wrap.decorators import x` still resolves (a compatibility module re-exports everything), and the exceptions with a natural built-in counterpart subclass it (`TimeoutExpired` is a `TimeoutError`, `ValidationError` a `ValueError`).
 

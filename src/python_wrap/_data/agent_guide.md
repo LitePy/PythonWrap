@@ -52,7 +52,7 @@ When stacking by hand, the decorator at the top is the outermost. So:
   deduplication: **no retry layer**. Pass `idempotent=False` to presets (the retry layer is
   left out) and use `@idempotent(key=...)` to deduplicate repeated requests.
 - `@idempotent` across processes needs a shared result store **and** a shared lease
-  backend (`RedisStore(fail_open=False)` supplies a matching `RedisLock`). It cannot give
+  backend (`RedisStore(on_backend_error='raise')` supplies a matching `RedisLock`). It cannot give
   exactly-once effects across a crash; use an outbox or database idempotency keys for that.
 
 ## What never to retry

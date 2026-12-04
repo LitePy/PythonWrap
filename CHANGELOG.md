@@ -10,6 +10,17 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 ## [Unreleased]
 
+### Breaking changes
+
+- Redis cache stores and shared token windows no longer accept `fail_open=`. Use
+  `on_backend_error="raise"` for `False` or `on_backend_error="allow"` for `True`.
+- The token-window event `rate_limit.store_error` and its dedicated counters are retired.
+  Use `backend.error` and filter events on `backend="tokens"` for token-window failures.
+- The private `_runtime.digest` alias is removed. `name_digest` preserves the existing
+  digests for internal names, while `stable_digest` is for caller-supplied keys.
+- The deprecated LLM, agent and MCP imports leave the `python_wrap` package root.
+  Use the documented submodule imports. The `mcp_guard` top-level entry point stays available.
+
 ## [0.5.0b1] - 2026-12-04
 
 ### Security

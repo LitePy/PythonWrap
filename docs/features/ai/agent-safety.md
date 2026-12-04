@@ -64,7 +64,7 @@ with agent_run(run_id="order-42-attempt"):
 assert charged == ["o-42"]
 ```
 
-The default store is an in-process `MemoryResultStore`. Pass `store=RedisStore(client, fail_open=False)` to deduplicate across processes; see [Leases and idempotency](../concurrency/leases-and-idempotency.md) for the guarantees and their limits.
+The default store is an in-process `MemoryResultStore`. Pass `store=RedisStore(client, on_backend_error="raise")` to deduplicate across processes; see [Leases and idempotency](../concurrency/leases-and-idempotency.md) for the guarantees and their limits.
 
 `retry=` and `timeout=` are applied **inside** the deduplication, so a replay never re-runs them:
 

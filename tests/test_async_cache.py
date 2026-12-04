@@ -390,7 +390,7 @@ async def test_redis_store_fail_open_true(caplog: pytest.LogCaptureFixture) -> N
 async def test_redis_store_fail_open_false() -> None:
     client = FakeAsyncRedis()
     client.fail = True
-    store = AsyncRedisStore(client, "p:", fail_open=False)
+    store = AsyncRedisStore(client, "p:", on_backend_error="raise")
     with pytest.raises(ConnectionError):
         await store.get("k")
     with pytest.raises(ConnectionError):

@@ -29,7 +29,7 @@ worker thread. An async backend such as `AsyncRedisLock` awaits every round trip
 heartbeat renewal, release and `check_async`) on the event loop, with no thread. Using an
 async backend with a synchronous `with` or `check()` raises `TypeError`. Likewise,
 `@idempotent` on an `async def` function awaits an `AsyncCacheStore` directly, such as
-`AsyncRedisStore(..., fail_open=False)` or `AsyncMemoryStore`; an `AsyncRedisStore` gets a
+`AsyncRedisStore(..., on_backend_error="raise")` or `AsyncMemoryStore`; an `AsyncRedisStore` gets a
 matching `AsyncRedisLock` automatically. Cancellation cleanup waits for already-started
 client I/O to settle and releases an acquired token; clients therefore need finite I/O
 timeouts. By default a heartbeat renews the lease while the function runs. A lost lease
@@ -111,7 +111,7 @@ releases the lease. Duplicates during execution follow `in_progress=`: `"raise"`
 of result retention; renewal is automatic. For waits, `timeout=` bounds acquisition.
 
 Cross-process behavior needs **both** shared result storage and shared lease ownership.
-`RedisStore(fail_open=False)` automatically supplies a matching `RedisLock` when
+`RedisStore(on_backend_error="raise")` automatically supplies a matching `RedisLock` when
 `backend=` is omitted. Other shared stores need an explicit shared lease backend;
 you can also pass one to choose a separate Redis lease namespace. A distributed lease
 with the default local result store is rejected. Backend write failures must propagate,
@@ -122,7 +122,7 @@ so fail-open result stores are rejected.
 from python_wrap import RedisLock, RedisStore, idempotent
 
 @idempotent(key=lambda event: f"event:{event['id']}", ttl="1d",
-            store=RedisStore(client, "myapp:idempotency:", fail_open=False),
+            store=RedisStore(client, "myapp:idempotency:", on_backend_error="raise"),
             backend=RedisLock(client, "myapp:idempotency-leases:"),
             in_progress="wait", timeout=30)
 def handle_event(event):

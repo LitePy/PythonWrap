@@ -539,8 +539,8 @@ def idempotent_task(
     ``x_pw_requeues`` header, up to ``requeue_limit`` (default: enough for a crashed owner's
     lease to expire, ``ceil(lease_ttl / requeue_delay) + 2``). Then `AlreadyRunning` is raised.
 
-    Use a shared ``store`` (``RedisStore(client, prefix, fail_open=False)``) so every worker
-    sees the same results; the default is per process. Same crash gap as `idempotent`: an
+    Use a shared ``store`` such as ``RedisStore(client, prefix, on_backend_error='raise')``
+    so every worker sees the same results. The default is per process. As with `idempotent`, an
     external effect and its recorded result are not one atomic step.
 
     Args:

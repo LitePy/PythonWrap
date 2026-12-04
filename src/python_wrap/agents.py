@@ -1237,7 +1237,7 @@ class RedisEffectStore:
     def from_store(cls, store: Any) -> RedisEffectStore:
         """Reuse a `python_wrap.stores.RedisStore`'s client, prefix and serialisers."""
         if getattr(store, "fail_open", False):
-            raise ValueError("an effect ledger requires a RedisStore with fail_open=False")
+            raise ValueError("an effect ledger requires a RedisStore with on_backend_error='raise'")
         return cls(store.client, store.prefix + "effects:", dumps=store.dumps, loads=store.loads)
 
     def _key(self, key: str) -> str:
@@ -1288,7 +1288,8 @@ def _effect_store(store: Any) -> EffectStore:
     if isinstance(store, str) or hasattr(store, "__fspath__"):
         return SQLiteEffectStore(store)
     raise TypeError(
-        "store must be an EffectStore, a RedisStore(fail_open=False), a SQLite file path or None"
+        "store must be an EffectStore, a RedisStore(on_backend_error='raise'), "
+        "a SQLite file path or None"
     )
 
 
@@ -1315,7 +1316,7 @@ class EffectLedger:
 
     Args:
         store: `MemoryEffectStore` (default), `SQLiteEffectStore`, `RedisEffectStore`, a
-            `python_wrap.stores.RedisStore` with ``fail_open=False``, or a file path
+            `python_wrap.stores.RedisStore` with ``on_backend_error='raise'``, or a file path
             (SQLite). Anything implementing `EffectStore` works.
         ttl: How long records (and replayable results) are kept (``"1d"``).
         lease: How long a ``started`` record is trusted before it counts as crashed;
@@ -2037,7 +2038,7 @@ def tool(
         dry_result: Returned in a dry run instead of running (a callable is called with
             the tool's arguments); a `DryRun` marker by default.
         store: Result store for deduplication (shared across processes with
-            ``RedisStore(fail_open=False)``); in-process `MemoryResultStore` by default.
+            ``RedisStore(on_backend_error='raise')``); in-process `MemoryResultStore` by default.
         ttl: How long a result is replayed (``"1d"`` by default).
         ledger: An `EffectLedger` to deduplicate with instead of ``store``: the key is
             the provider's tool-call id when one is current (`with_call_id`; adapters

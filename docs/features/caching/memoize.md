@@ -348,7 +348,7 @@ from python_wrap import RedisStore, memoize
 
 client = redis.Redis(socket_timeout=2, socket_connect_timeout=2)
 
-@memoize(store=RedisStore(client, prefix="pricing:v1:", fail_open=False), ttl=300)
+@memoize(store=RedisStore(client, prefix="pricing:v1:", on_backend_error="raise"), ttl=300)
 def price(sku: str) -> float:
     return load_price(sku)
 ```

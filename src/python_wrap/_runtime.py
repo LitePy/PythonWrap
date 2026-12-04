@@ -47,10 +47,6 @@ def name_digest(value: Any) -> str:
     return hashlib.sha256(pickle.dumps(value, protocol=4)).hexdigest()
 
 
-# Deprecated alias for `name_digest`; kept so existing imports keep working.
-digest = name_digest
-
-
 def _enc(value: Any, out: list[bytes]) -> None:
     kind = type(value)
     if value is None:

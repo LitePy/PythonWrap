@@ -162,7 +162,7 @@ install(app)  # soft limit, else hard limit minus hard_margin=5 s, becomes the d
 
 
 @app.task(bind=True, acks_late=True, max_retries=8, time_limit=300)
-@idempotent_task(scope="delivery", store=result_store)  # RedisStore(client, "tasks:", fail_open=False)
+@idempotent_task(scope="delivery", store=result_store)  # RedisStore(client, "tasks:", on_backend_error="raise")
 @resilient_task(vendor_policy, delays=[30, 120, 600])
 def sync_orders(self, account_id: int) -> None: ...
 ```

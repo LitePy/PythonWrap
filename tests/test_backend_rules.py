@@ -21,7 +21,7 @@ from python_wrap.circuit import CircuitBreaker
 from python_wrap.config import configured
 from python_wrap.coordination import AsyncRedisLock, Lease, RedisLock
 from python_wrap.events import listening
-from python_wrap.llm_shared import RedisTokenWindow
+from python_wrap.llm_shared import AsyncRedisTokenWindow, RedisTokenWindow, SQLiteTokenWindow
 from python_wrap.quotas import Quota
 from python_wrap.shared import RedisBreakerState, SharedBulkhead
 from python_wrap.stores import RedisStore, json_codec
@@ -65,20 +65,12 @@ def test_cache_store_reads_project_default() -> None:
         assert explicit.get("k") is None  # the argument wins over the project default
 
 
-def test_fail_open_alias_warns_and_maps() -> None:
-    with pytest.warns(DeprecationWarning, match="0.6.0"):
-        strict = _store("alias-strict:", fail_open=False)
-    assert strict.fail_open is False
-    with pytest.raises(ConnectionError):
-        strict.get("k")
-    with pytest.warns(DeprecationWarning, match="0.6.0"):
-        lenient = _store("alias-lenient:", fail_open=True)
-    assert lenient.fail_open is True and lenient.get("k") is None
-    with pytest.warns(DeprecationWarning, match="0.6.0"):
-        ignored = _store("alias-ignored:", on_backend_error="raise", fail_open=True)
-    assert ignored.on_backend_error == "raise"
-    with pytest.raises(ValueError):
-        _store("alias-bad:", on_backend_error="nope")
+def test_fail_open_keyword_was_removed() -> None:
+    for store_type in (RedisStore, AsyncRedisStore, RedisTokenWindow, AsyncRedisTokenWindow):
+        with pytest.raises(TypeError, match="fail_open"):
+            store_type(Dead(), "legacy:", fail_open=False)
+    with pytest.raises(TypeError, match="fail_open"):
+        SQLiteTokenWindow("never-opened.db", fail_open=False)
 
 
 def test_token_window_emits_backend_error_and_falls_back_local() -> None:
@@ -91,7 +83,7 @@ def test_token_window_emits_backend_error_and_falls_back_local() -> None:
         window.force(10, 100, 1.0)
     names = _names(events)
     assert names.count("backend.error") == 1  # later calls skip the dead store
-    assert "rate_limit.store_error" in names
+    assert "rate_limit.store_error" not in names
 
 
 def test_token_window_allow_admits() -> None:

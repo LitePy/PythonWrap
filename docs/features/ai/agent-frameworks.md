@@ -124,7 +124,7 @@ assert bank == ["B-2"]            # never charged twice
 | --- | --- |
 | `None` / `MemoryEffectStore()` | One process. |
 | a path / `SQLiteEffectStore(path)` | Every process on the host; survives restarts. |
-| `RedisEffectStore(client)` or a `RedisStore(..., fail_open=False)` | Every worker; claims and outcomes are Lua scripts, so they are atomic. |
+| `RedisEffectStore(client)` or a `RedisStore(..., on_backend_error="raise")` | Every worker; claims and outcomes are Lua scripts, so they are atomic. |
 
 Only the attempt that owns a record can write its outcome: a slow attempt whose lease
 was taken over cannot overwrite the newer one. SQLite and Redis serialise records as JSON

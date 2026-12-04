@@ -1,4 +1,7 @@
-"""Local and distributed owner-checked leases and single-instance decorators."""
+"""Local and distributed owner-checked leases and single-instance decorators.
+
+Provisional: may change in a minor release.
+"""
 
 from __future__ import annotations
 

@@ -10,7 +10,6 @@ reports ``degraded`` through `python_wrap.health.health` while a fallback is act
 from __future__ import annotations
 
 import time
-import warnings
 from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 
@@ -21,9 +20,6 @@ __all__ = ["BACKEND_ERROR_MODES", "BackendMonitor"]
 T = TypeVar("T")
 BACKEND_ERROR_MODES = ("raise", "local", "allow")
 
-
-_NOT_GIVEN: Any = object()
-"""Sentinel for an argument that was not passed (so ``None`` stays a valid value)."""
 
 _project_default: str | None = None
 """Mirror of ``configure(backend_errors=)``; kept in step by `python_wrap.config`."""
@@ -40,28 +36,13 @@ def default_mode() -> str:
     return _project_default or "local"
 
 
-def resolve_mode(on_backend_error: str | None, fail_open: Any, owner: str, default: str) -> str:
-    """Resolve a backend's mode: explicit argument, deprecated ``fail_open``, project default.
-
-    ``default`` applies when neither is given and nothing is configured. ``fail_open`` is
-    deprecated (removed in 0.6.0): ``True`` maps to ``allow``, ``False`` to ``raise``, and
-    it is ignored when ``on_backend_error`` is given (but still warns).
-    Call it directly from the constructor so the warning points at the caller.
-    """
-    if fail_open is not _NOT_GIVEN:
-        warnings.warn(
-            f"{owner}(fail_open=) is deprecated and is removed in 0.6.0; "
-            "pass on_backend_error='allow' or on_backend_error='raise' instead",
-            DeprecationWarning,
-            stacklevel=3,
-        )
-    if on_backend_error is not None:
-        if on_backend_error not in BACKEND_ERROR_MODES:
-            raise ValueError(f"on_backend_error must be one of {BACKEND_ERROR_MODES}")
-        return on_backend_error
-    if fail_open is not _NOT_GIVEN:
-        return "allow" if fail_open else "raise"
-    return _project_default or default
+def resolve_mode(on_backend_error: str | None, default: str) -> str:
+    """Resolve a backend mode from its argument, project configuration or built-in default."""
+    if on_backend_error is None:
+        return _project_default or default
+    if on_backend_error not in BACKEND_ERROR_MODES:
+        raise ValueError(f"on_backend_error must be one of {BACKEND_ERROR_MODES}")
+    return on_backend_error
 
 
 class BackendMonitor:

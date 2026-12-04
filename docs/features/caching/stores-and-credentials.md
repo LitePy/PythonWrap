@@ -71,10 +71,8 @@ Set `on_backend_error="raise"` when persistence is part of correctness, especial
 for [idempotency](../concurrency/leases-and-idempotency.md#idempotency). The
 async store (`AsyncRedisStore`) follows the same rules.
 
-The mode resolves in this order: the `on_backend_error=` argument, then the deprecated
-`fail_open=` argument (it emits a `DeprecationWarning` and is removed in 0.6.0), then
-`configure(backend_errors=...)`, then `"allow"`. Set `configure(backend_errors="raise")` to make
-every cache built without an explicit mode strict.
+The explicit `on_backend_error=` argument takes precedence over
+`configure(backend_errors=...)`. A shared cache defaults to `"allow"` when neither is set.
 
 ### Cache keys
 

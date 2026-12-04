@@ -198,7 +198,7 @@ def test_window_script_runs_live(redis_client):
 
 def test_token_window_script_runs_live(redis_client):
     rec = Recording(redis_client)
-    window = RedisTokenWindow(rec, _name("live-tokens"), fail_open=False)
+    window = RedisTokenWindow(rec, _name("live-tokens"), on_backend_error="raise")
     assert window.reserve(4, capacity=10, rate=1.0) == 0.0
     level = window.level(10, 1.0)
     assert 5.0 < level < 6.5  # 10 - 4, plus the refill since the reserve

@@ -194,9 +194,8 @@ breaker = CircuitBreaker(name="vendor", backend=RedisBreakerState(client),
 The first error logs a WARNING and emits `backend.error` (fields `backend`, `operation`, `error`); the next
 success emits `backend.recovered`. Repeated failures while the store stays down log one
 WARNING per interval, not one per call. While a fallback is active `health.summary()` reports
-`degraded`. Idempotency result stores always raise. `RedisStore` and `AsyncRedisStore` keep
-`fail_open` as a deprecated alias (removed in 0.6.0; `True` is `"allow"`, `False` is `"raise"`);
-`RedisSource` takes `on_backend_error` and answers its `default`.
+`degraded`. Idempotency result stores always raise. `RedisSource` accepts
+`on_backend_error` and serves its configured fallback during an outage.
 
 See [quotas API](../../api/quotas.md), [shared backends API](../../api/shared.md),
 and [bulkhead API](../../api/bulkhead.md).

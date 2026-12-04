@@ -35,7 +35,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any
 
 from python_wrap import _core, _fork
-from python_wrap._backend import _NOT_GIVEN, BackendMonitor, resolve_mode
+from python_wrap._backend import BackendMonitor, resolve_mode
 from python_wrap._scripts import Script
 
 __all__ = [
@@ -312,12 +312,11 @@ class SharedTokenWindow:
     project default when nothing is configured) serves the call from a private in-memory
     bucket, so an outage degrades to per-process limiting instead of stopping every LLM
     call. ``"allow"`` admits the call without accounting. ``"raise"`` raises. Every error
-    emits ``backend.error`` and ``rate_limit.store_error``.
+    emits ``backend.error``.
 
     Attributes:
         name: Identifies the bucket inside the storage; share it to share the quota.
         on_backend_error: The resolved mode (``"raise"``, ``"local"`` or ``"allow"``).
-        fail_open: Derived from the mode (true unless it is ``"raise"``); deprecated.
     """
 
     def __init__(
@@ -325,14 +324,12 @@ class SharedTokenWindow:
         name: str = "tokens",
         *,
         on_backend_error: str | None = None,
-        fail_open: Any = _NOT_GIVEN,
     ) -> None:
         if not name:
             raise ValueError("a window needs a nonempty name")
         self.name = name
-        mode = resolve_mode(on_backend_error, fail_open, type(self).__name__, "local")
+        mode = resolve_mode(on_backend_error, "local")
         self.on_backend_error = mode
-        self.fail_open = mode != "raise"
         self._monitor = BackendMonitor("tokens", name, mode)
         self._fallback: _State | None = None
         self._flock = _fork.ForkSafeLock()
@@ -352,10 +349,6 @@ class SharedTokenWindow:
             )
         return result
 
-    def _store_error(self, exc: Exception, op: str) -> None:
-        # Kept until 0.6.0; the generic backend.error event is emitted by the monitor.
-        _core.emit("rate_limit.store_error", self.name, error=type(exc).__name__, op=op)
-
     def _degraded(self, op: str, a: float, b: float, capacity: float, rate: float) -> float:
         """Answer for a failed store: the local bucket, or admission without accounting."""
         if self._monitor.mode == "local":
@@ -363,14 +356,11 @@ class SharedTokenWindow:
         return float(capacity) if op == "level" else 0.0
 
     def _run(self, op: str, a: float, b: float, capacity: float, rate: float) -> float:
-        def store() -> float:
-            try:
-                return self._transact(op, a, b, capacity, rate)
-            except Exception as exc:
-                self._store_error(exc, op)
-                raise
-
-        return self._monitor.call(op, store, lambda: self._degraded(op, a, b, capacity, rate))
+        return self._monitor.call(
+            op,
+            lambda: self._transact(op, a, b, capacity, rate),
+            lambda: self._degraded(op, a, b, capacity, rate),
+        )
 
     # -- the limiter-facing operations --------------------------------------------
     def reserve(self, tokens: int, capacity: float, rate: float) -> float:
@@ -524,7 +514,6 @@ class SQLiteTokenWindow(SharedTokenWindow):
             failed (see ``on_backend_error``).
         on_backend_error: ``"local"`` (default: an in-memory bucket), ``"allow"`` or
             ``"raise"``. Defaults to ``configure(backend_errors=)``.
-        fail_open: Deprecated alias (removed in 0.6.0) for ``on_backend_error``.
 
     Example:
         ```python
@@ -550,9 +539,8 @@ class SQLiteTokenWindow(SharedTokenWindow):
         *,
         timeout: float = 10.0,
         on_backend_error: str | None = None,
-        fail_open: Any = _NOT_GIVEN,
     ) -> None:
-        super().__init__(name, on_backend_error=on_backend_error, fail_open=fail_open)
+        super().__init__(name, on_backend_error=on_backend_error)
         self._file = _SQLiteFile(
             path,
             timeout,
@@ -709,7 +697,6 @@ class RedisTokenWindow(SharedTokenWindow):
         prefix: Namespace for the key.
         on_backend_error: ``"local"`` (default: an in-memory bucket), ``"allow"`` or
             ``"raise"`` when Redis fails. Defaults to ``configure(backend_errors=)``.
-        fail_open: Deprecated alias (removed in 0.6.0) for ``on_backend_error``.
     """
 
     def __init__(
@@ -719,9 +706,8 @@ class RedisTokenWindow(SharedTokenWindow):
         *,
         prefix: str = "python-wrap:tokens",
         on_backend_error: str | None = None,
-        fail_open: Any = _NOT_GIVEN,
     ) -> None:
-        super().__init__(name, on_backend_error=on_backend_error, fail_open=fail_open)
+        super().__init__(name, on_backend_error=on_backend_error)
         if not prefix:
             raise ValueError("RedisTokenWindow needs a nonempty prefix")
         self.client, self.prefix = client, prefix
@@ -757,9 +743,8 @@ class AsyncRedisTokenWindow(SharedTokenWindow):
         *,
         prefix: str = "python-wrap:tokens",
         on_backend_error: str | None = None,
-        fail_open: Any = _NOT_GIVEN,
     ) -> None:
-        super().__init__(name, on_backend_error=on_backend_error, fail_open=fail_open)
+        super().__init__(name, on_backend_error=on_backend_error)
         if not prefix:
             raise ValueError("AsyncRedisTokenWindow needs a nonempty prefix")
         self.client, self.prefix = client, prefix
@@ -779,14 +764,10 @@ class AsyncRedisTokenWindow(SharedTokenWindow):
 
     async def _arun(self, op: str, a: float, b: float, capacity: float, rate: float) -> float:
         async def store() -> float:
-            try:
-                reply = await _LUA_STEP_SCRIPT.arun(
-                    self.client, *_redis_args(self.name, self.prefix, op, a, b, capacity, rate)
-                )
-                return float(reply)
-            except Exception as exc:
-                self._store_error(exc, op)
-                raise
+            reply = await _LUA_STEP_SCRIPT.arun(
+                self.client, *_redis_args(self.name, self.prefix, op, a, b, capacity, rate)
+            )
+            return float(reply)
 
         return await self._monitor.acall(
             op, store, lambda: self._degraded(op, a, b, capacity, rate)

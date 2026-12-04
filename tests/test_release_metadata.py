@@ -7,7 +7,7 @@ import importlib.util
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PROVISIONAL_MODULES = ["shared", "quotas", "stores", "http", "celery"]
+PROVISIONAL_MODULES = ["shared", "coordination", "quotas", "stores", "http", "celery"]
 
 
 def _load_check_release():

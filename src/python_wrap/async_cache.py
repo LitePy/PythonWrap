@@ -29,7 +29,7 @@ from collections.abc import Awaitable, Callable, Hashable
 from typing import Any, Protocol, TypeVar, runtime_checkable
 
 from python_wrap import _core, _fork
-from python_wrap._backend import _NOT_GIVEN, BackendMonitor, resolve_mode
+from python_wrap._backend import BackendMonitor, resolve_mode
 from python_wrap._runtime import name_digest, stable_digest
 from python_wrap.caching import (
     CacheInfo,
@@ -182,7 +182,6 @@ class AsyncRedisStore:
         on_backend_error: ``"allow"`` (a miss; writes are dropped), ``"raise"`` or ``"local"``
             (same as ``"allow"`` for a cache). Defaults to ``configure(backend_errors=)``, then
             ``"allow"``. Every error emits ``backend.error``.
-        fail_open: Deprecated alias (removed in 0.6.0): ``True`` is ``"allow"``, ``False``
             is ``"raise"``. Ignored when ``on_backend_error`` is given.
 
     Raises:
@@ -198,7 +197,6 @@ class AsyncRedisStore:
         loads: Callable[[bytes], Any] | None = None,
         key_format: Callable[[Hashable], str] | None = None,
         on_backend_error: str | None = None,
-        fail_open: Any = _NOT_GIVEN,
         retry_backend_after: float = 1.0,
         version: int | None = None,
     ) -> None:
@@ -216,7 +214,7 @@ class AsyncRedisStore:
         self.dumps, self.loads = dumps or pickle.dumps, loads or pickle.loads
         # Plain pickle on a shared store: doctor reports it (PW026).
         self.implicit_pickle = self.dumps is pickle.dumps
-        mode = resolve_mode(on_backend_error, fail_open, type(self).__name__, "allow")
+        mode = resolve_mode(on_backend_error, "allow")
         mode = "allow" if mode == "local" else mode  # a miss is already the local answer
         self.key_format, self.on_backend_error = key_format, mode
         self.fail_open = mode != "raise"  # derived; idempotency and web read it

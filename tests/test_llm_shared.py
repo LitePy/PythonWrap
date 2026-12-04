@@ -336,22 +336,22 @@ class TestSQLiteFailures:
             assert window.reserve(60, 100, 1.0) > 0  # the fallback still limits, per process
         finally:
             _core.listeners.pop()
-        assert "rate_limit.store_error" in events
+        assert "backend.error" in events
 
     def test_fail_closed_raises(self, tmp_path: Path) -> None:
-        window = SQLiteTokenWindow(tmp_path / "missing" / "t.db", fail_open=False)
+        window = SQLiteTokenWindow(tmp_path / "missing" / "t.db", on_backend_error="raise")
         with pytest.raises(sqlite3.OperationalError):
             window.reserve(1, 100, 1.0)
 
     def test_corrupt_database_is_quarantined_and_rebuilt(self, db: str) -> None:
         Path(db).write_bytes(b"this is definitely not a sqlite database" * 50)
-        window = SQLiteTokenWindow(db, fail_open=False)
+        window = SQLiteTokenWindow(db, on_backend_error="raise")
         assert window.reserve(10, 100, 1.0) == 0
         assert window.level(100, 1.0) == pytest.approx(90, abs=0.5)
         assert Path(db + ".corrupt").exists()
 
     def test_database_corrupted_mid_life_recovers(self, db: str) -> None:
-        window = SQLiteTokenWindow(db, fail_open=False)
+        window = SQLiteTokenWindow(db, on_backend_error="raise")
         window.reserve(10, 100, 1.0)
         size = os.path.getsize(db)
         with open(db, "r+b") as handle:  # overwrite the header and a page: a partial write
@@ -362,7 +362,7 @@ class TestSQLiteFailures:
         assert window.reserve(10, 100, 1.0) == 0  # rebuilt, never an exception
 
     def test_truncated_database_file(self, db: str) -> None:
-        window = SQLiteTokenWindow(db, fail_open=False)
+        window = SQLiteTokenWindow(db, on_backend_error="raise")
         window.reserve(10, 100, 1.0)
         for suffix in ("-wal", "-shm"):
             if os.path.exists(db + suffix):
@@ -378,7 +378,7 @@ class TestSQLiteFailures:
         blocker.execute("BEGIN IMMEDIATE")
         try:
             assert window.reserve(1, 100, 1.0) == 0  # fell open, did not hang or raise
-            strict = SQLiteTokenWindow(db, timeout=0.05, fail_open=False)
+            strict = SQLiteTokenWindow(db, timeout=0.05, on_backend_error="raise")
             with pytest.raises(sqlite3.OperationalError):
                 strict.reserve(1, 100, 1.0)
         finally:
@@ -391,7 +391,7 @@ class TestSQLiteFailures:
 
     def test_base_class_is_abstract(self) -> None:
         with pytest.raises(NotImplementedError):
-            SharedTokenWindow("x", fail_open=False).reserve(1, 1, 1)
+            SharedTokenWindow("x", on_backend_error="raise").reserve(1, 1, 1)
 
 
 # ---------------------------------------------------------------- budget backend (SQLite)
@@ -447,7 +447,7 @@ class TestSQLiteBudget:
 def test_sqlite_samples_time_after_acquiring_the_write_lock(
     db: str, fake_clock: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    window = SQLiteTokenWindow(db, fail_open=False)
+    window = SQLiteTokenWindow(db, on_backend_error="raise")
     assert window.reserve(10, 10, 1) == 0
     connection = window._file.connection
 
@@ -469,7 +469,7 @@ _WORKER = textwrap.dedent(
     from python_wrap.llm_shared import SQLiteTokenWindow
 
     path, tries, tokens, capacity, rate, start = sys.argv[1:7]
-    window = SQLiteTokenWindow(path, fail_open=False, timeout=60)
+    window = SQLiteTokenWindow(path, on_backend_error="raise", timeout=60)
     while time.time() < float(start):
         time.sleep(0.001)
     admitted = 0
@@ -602,7 +602,7 @@ class TestRedisWindowWithFake:
         client.fail = True
         assert RedisTokenWindow(client).reserve(1, 100, 1.0) == 0
         with pytest.raises(ConnectionError):
-            RedisTokenWindow(client, fail_open=False).reserve(1, 100, 1.0)
+            RedisTokenWindow(client, on_backend_error="raise").reserve(1, 100, 1.0)
 
     def test_bad_prefix(self) -> None:
         with pytest.raises(ValueError):
@@ -631,7 +631,7 @@ class TestRedisWindowWithFake:
 
     def test_async_window_refuses_sync_use_and_falls_open_on_outage(self) -> None:
         client = AsyncFakeRedis()
-        window = AsyncRedisTokenWindow(client, fail_open=False)
+        window = AsyncRedisTokenWindow(client, on_backend_error="raise")
         with pytest.raises(RuntimeError, match="async-only"):
             window.reserve(1, 1, 1)
         client.fail = True
@@ -649,8 +649,8 @@ class TestRedisWindowLive:
     """The Lua script against a real redis-server, including parity with the Python mirror."""
 
     def test_script_matches_mirror_and_is_shared(self, redis_client: Any) -> None:
-        a = RedisTokenWindow(redis_client, "live-a", prefix="pw-test", fail_open=False)
-        b = RedisTokenWindow(redis_client, "live-a", prefix="pw-test", fail_open=False)
+        a = RedisTokenWindow(redis_client, "live-a", prefix="pw-test", on_backend_error="raise")
+        b = RedisTokenWindow(redis_client, "live-a", prefix="pw-test", on_backend_error="raise")
         assert a.reserve(400, 600, RATE) == 0
         assert b.level(600, RATE) == pytest.approx(200, abs=2)
         wait = b.reserve(400, 600, RATE)
@@ -661,14 +661,14 @@ class TestRedisWindowLive:
         assert a.level(600, RATE) == pytest.approx(-400, abs=2)
 
     def test_observe_blocks_and_expires_with_ttl(self, redis_client: Any) -> None:
-        w = RedisTokenWindow(redis_client, "live-b", prefix="pw-test", fail_open=False)
+        w = RedisTokenWindow(redis_client, "live-b", prefix="pw-test", on_backend_error="raise")
         w.observe_headers({"retry-after": "30"}, capacity=600, rate=RATE)
         assert 28 < w.reserve(1, 600, RATE) <= 30
         ttl = redis_client.execute("PTTL", "pw-test:live-b")
         assert ttl > 30000
 
     def test_concurrent_reservations_never_over_admit(self, redis_client: Any) -> None:
-        w = RedisTokenWindow(redis_client, "live-c", prefix="pw-test", fail_open=False)
+        w = RedisTokenWindow(redis_client, "live-c", prefix="pw-test", on_backend_error="raise")
 
         def take(_: int) -> bool:
             return w.reserve(1, 40, 0.0001) == 0

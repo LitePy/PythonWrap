@@ -107,7 +107,7 @@ VENDOR_DIGEST = "98242f0de98f3332ccf563035651e25696c901eec30632b7f3b471248c62de4
 def test_shared_backend_key_formats_are_frozen():
     from types import SimpleNamespace
 
-    from python_wrap._runtime import digest
+    from python_wrap._runtime import name_digest
     from python_wrap.caching import _TAG_PREFIX
     from python_wrap.coordination import RedisLock
     from python_wrap.http import _pause_key
@@ -115,7 +115,7 @@ def test_shared_backend_key_formats_are_frozen():
     from python_wrap.shared import RedisBreakerState, RedisRetryBudget
     from python_wrap.stores import KEY_FORMAT
 
-    assert digest("vendor") == VENDOR_DIGEST
+    assert name_digest("vendor") == VENDOR_DIGEST
     breaker = SimpleNamespace(
         name="vendor", failure_threshold=5, window=None, recovery_timeout=30,
         half_open_max_calls=1, success_threshold=1,

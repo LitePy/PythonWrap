@@ -336,7 +336,7 @@ def idempotent(
     `python_wrap.async_cache.AsyncCacheStore` (for ``async def`` functions): it is
     awaited directly, and an `AsyncRedisStore` gets a matching `AsyncRedisLock`.
     Failed calls release their lease without caching. Distributed use requires BOTH a
-    shared result store and shared lease backend; RedisStore(fail_open=False)
+    shared result store and shared lease backend; RedisStore(on_backend_error='raise')
     automatically supplies a matching RedisLock unless a backend is explicitly given.
     Other shared stores need an explicitly supplied shared lease backend.
     This cannot guarantee exactly-once external effects across a process crash between
@@ -360,7 +360,7 @@ def idempotent(
         raise ValueError("in_progress must be raise, wait or return_none")
     results: Any = MemoryResultStore() if store is None else store
     if getattr(results, "fail_open", False):
-        raise ValueError("idempotency requires a result store with fail_open=False")
+        raise ValueError("idempotency requires a result store with on_backend_error='raise'")
     if backend is not None and not isinstance(backend, LocalLease) and store is None:
         raise ValueError("a distributed lease requires an explicitly shared result store")
     async_sql = isinstance(results, SqlResultStore) and hasattr(results.engine, "sync_engine")

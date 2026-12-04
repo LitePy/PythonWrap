@@ -147,8 +147,8 @@ def redis_client():
 
 
 def test_store_roundtrip_ttl_unknown_size_and_escaped_clear(redis_client):
-    store = RedisStore(redis_client, "cache[*]?:", fail_open=False)
-    other = RedisStore(redis_client, "cacheABC:", fail_open=False)
+    store = RedisStore(redis_client, "cache[*]?:", on_backend_error="raise")
+    other = RedisStore(redis_client, "cacheABC:", on_backend_error="raise")
     store.set(("a",), {"value": 3}, 0.04)
     other.set(("a",), "keep", 60)
     assert store.get(("a",)) == {"value": 3}
@@ -235,7 +235,7 @@ def test_shared_breaker_rejects_other_instances_and_resets(redis_client):
 
 
 def test_redis_idempotency_shared_result_and_lease(redis_client):
-    store = RedisStore(redis_client, "idem:", fail_open=False)
+    store = RedisStore(redis_client, "idem:", on_backend_error="raise")
     backend = RedisLock(redis_client, "idem-locks:")
     calls = []
 
@@ -318,8 +318,12 @@ def test_redis_cache_store_infers_shared_idempotency_lock(redis_client):
         calls.append(1)
         return 11
 
-    a = idempotent(key="auto", store=RedisStore(redis_client, "auto-idem:", fail_open=False))(body)
-    b = idempotent(key="auto", store=RedisStore(redis_client, "auto-idem:", fail_open=False))(body)
+    a = idempotent(
+        key="auto", store=RedisStore(redis_client, "auto-idem:", on_backend_error="raise")
+    )(body)
+    b = idempotent(
+        key="auto", store=RedisStore(redis_client, "auto-idem:", on_backend_error="raise")
+    )(body)
     assert a() == b() == 11 and calls == [1]
 
 
@@ -433,7 +437,7 @@ def test_redis_tags_and_stampede_lease_across_wrappers(redis_client):
     from python_wrap import invalidate_tags
     from python_wrap.caching import _tag_keys
 
-    store = RedisStore(redis_client, "tagged:", fail_open=False)
+    store = RedisStore(redis_client, "tagged:", on_backend_error="raise")
     calls = []
 
     def price(sku):
