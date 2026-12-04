@@ -60,6 +60,8 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 ### Fixed
 
+- Forked PostgreSQL and SQL Server lock backends preserve the parent's active SQL sessions
+  while opening a separate pool in the child.
 - Celery deliveries waiting on an idempotency lease preserve the task retry counter.
 
 - Shared caches batch tag reads and recreate missing version tokens so deleting
