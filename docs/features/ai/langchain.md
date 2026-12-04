@@ -98,6 +98,11 @@ with `max_retries=0` and no python-wrap layers.
 The guard is a LangChain Runnable. Use it in a pipe such as `prompt | guarded | parser`.
 `batch` and `abatch` run each input through the guard. Tool bindings, structured output,
 configuration bindings, and fallbacks retain the guard settings.
+For structured output, pass `include_raw=True` to keep the provider message and its
+token usage alongside the parsed response. Calls through `invoke` or `ainvoke` that
+return without usage charge estimated input tokens when the budget has no custom
+usage reader. Use `invoke`, `batch`, `stream` or their
+async forms to keep calls inside the guard.
 
 Use `guard_embeddings(model, budget=budget, limiter=limiter)` for sync and async document
 and query embeddings. The guard charges estimated input tokens.

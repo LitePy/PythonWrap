@@ -23,11 +23,18 @@ import importlib
 import time
 import uuid
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from python_wrap import _core, _fork
 from python_wrap.adapters._sdk import GuardedClient, ResumableStream
-from python_wrap.llm import Budget, TokenRateLimiter, estimate_tokens, read_usage
+from python_wrap.llm import (
+    Budget,
+    TokenRateLimiter,
+    _langchain_message,
+    estimate_tokens,
+    read_usage,
+)
 
 __all__ = [
     "GuardedChatModel",
@@ -109,8 +116,14 @@ def _stream_config(config: Any) -> dict[str, Any]:
 
 
 def _headers(result: Any) -> Any:
-    meta = getattr(result, "response_metadata", None)
+    meta = getattr(_langchain_message(result), "response_metadata", None)
     return meta.get("headers") if isinstance(meta, Mapping) else None
+
+
+@dataclass(frozen=True)
+class _EstimatedChatReply:
+    value: Any
+    usage: dict[str, int]
 
 
 class GuardedChatModel:
@@ -155,6 +168,12 @@ class GuardedChatModel:
     def with_retry(self, *args: Any, **kwargs: Any) -> Any:
         raise ValueError("python-wrap owns the retries")
 
+    def _chargeable_reply(self, result: Any, request: dict[str, str]) -> Any:
+        budget = self._sync.budget
+        if budget is None or budget.usage is not None or read_usage(result) is not None:
+            return result
+        return _EstimatedChatReply(result, {"input_tokens": estimate_tokens(**request)})
+
     def _attempt(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
         request = {"input": _text(input)}
         cost = self._sync._reserve((), request, "langchain.invoke")
@@ -167,7 +186,7 @@ class GuardedChatModel:
         finally:
             _guard_active.reset(token)
         self._sync._settled(cost, result, _headers(result), request)
-        return result
+        return self._chargeable_reply(result, request)
 
     async def _aattempt(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
         request = {"input": _text(input)}
@@ -181,13 +200,15 @@ class GuardedChatModel:
         finally:
             _guard_active.reset(token)
         self._async._settled(cost, result, _headers(result), request)
-        return result
+        return self._chargeable_reply(result, request)
 
     def invoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
-        return self._invoke(input, config, **kwargs)
+        result = self._invoke(input, config, **kwargs)
+        return result.value if isinstance(result, _EstimatedChatReply) else result
 
     async def ainvoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
-        return await self._ainvoke(input, config, **kwargs)
+        result = await self._ainvoke(input, config, **kwargs)
+        return result.value if isinstance(result, _EstimatedChatReply) else result
 
     def stream(self, input: Any, config: Any = None, **kwargs: Any) -> ResumableStream[Any]:
         """Chunks of the model's stream; reopened on a transient error before output."""
@@ -216,7 +237,10 @@ class GuardedChatModel:
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
             raise AttributeError(name)
-        return getattr(self.model, name)
+        value = getattr(self.model, name)
+        if callable(value):
+            raise AttributeError(f"{name} is not a guarded operation; use invoke, batch or stream")
+        return value
 
     def __repr__(self) -> str:
         return f"GuardedChatModel({type(self.raw).__name__}, attempts={self._sync.attempts})"

@@ -10,6 +10,8 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 ## [Unreleased]
 
+## [0.5.0b1] - 2026-12-04
+
 ### Security
 
 - Shared SQLite token windows now sample time after taking the writer lock and keep stored
@@ -72,6 +74,8 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 - Failed transactional idempotent calls remove their own unfinished claim.
 - Rebuilding LangChain provider models drops the original SDK clients so their retries
   are disabled while preserving the API settings and HTTP transports.
+- LangChain structured output with `include_raw=True` counts token usage from the
+  provider message. Guarded models block direct generation methods that bypass the guard.
 
 - LLM retry ownership is now limited to the task or thread that established it. A copied
   context in a new execution owner no longer suppresses that owner's retries, and stored
@@ -976,7 +980,8 @@ Core:
 
 Initial release.
 
-[Unreleased]: https://github.com/LitePy/PythonWrap/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/LitePy/PythonWrap/compare/v0.5.0b1...HEAD
+[0.5.0b1]: https://github.com/LitePy/PythonWrap/compare/v0.4.0...v0.5.0b1
 [0.4.0]: https://github.com/LitePy/PythonWrap/compare/v0.4.0b2...v0.4.0
 [0.4.0b1]: https://github.com/LitePy/PythonWrap/compare/v0.3.0...v0.4.0b1
 [0.3.0]: https://github.com/LitePy/PythonWrap/compare/v0.2.1...v0.3.0

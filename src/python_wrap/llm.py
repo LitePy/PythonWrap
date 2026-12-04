@@ -582,6 +582,12 @@ def _count(raw: Any, *names: str) -> int | None:
     return None
 
 
+def _langchain_message(response: Any) -> Any:
+    if isinstance(response, Mapping) and {"raw", "parsed", "parsing_error"} <= response.keys():
+        return response["raw"]
+    return response
+
+
 def read_usage(response: Any) -> Usage | None:
     """Read token usage from a provider response without importing its SDK.
 
@@ -609,6 +615,7 @@ def read_usage(response: Any) -> Usage | None:
         return response
     raw = _field(response, "usage")
     if raw is None:
+        response = _langchain_message(response)
         raw = _field(response, "usage_metadata")  # LangChain AIMessage
         if raw is None:
             return None

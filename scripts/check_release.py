@@ -2,7 +2,7 @@
 
 Usage: python scripts/check_release.py [--tag]
 
---tag also fails when the *Unreleased* changelog section still has entries.
+--tag also requires a dated section for the packaged version and an empty *Unreleased* section.
 Run it with --tag at tag time.
 
 Stability rule: while stability.md lists a provisional module with a target
@@ -74,6 +74,14 @@ def unreleased_entries(text: str) -> list[str]:
     )
 
 
+def tag_changelog_problems(text: str, version: str) -> list[str]:
+    problems = unreleased_entries(text)
+    heading = re.compile(rf"^## \[{re.escape(version)}\] - \d{{4}}-\d{{2}}-\d{{2}}$", re.MULTILINE)
+    if len(heading.findall(text)) != 1:
+        problems.append(f"expected one dated changelog heading for [{version}]")
+    return problems
+
+
 def package_version() -> str:
     match = re.search(r'__version__\s*=\s*"([^"]+)"', INIT.read_text(encoding="utf-8"))
     if not match:
@@ -105,13 +113,13 @@ def version_and_classifier_problems() -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument(
-        "--tag", action="store_true", help="also require an empty Unreleased section"
+        "--tag", action="store_true", help="check the changelog is ready for this version's tag"
     )
     args = parser.parse_args()
     text = CHANGELOG.read_text(encoding="utf-8")
     problems = duplicate_entries(text) + version_and_classifier_problems()
     if args.tag:
-        problems += unreleased_entries(text)
+        problems += tag_changelog_problems(text, package_version())
     for problem in problems:
         print(f"FAIL: {problem}")
     if not problems:

@@ -39,6 +39,12 @@ def test_version_and_classifier_are_consistent() -> None:
     assert check_release.version_and_classifier_problems() == []
 
 
+def test_tag_requires_dated_notes_for_the_packaged_version() -> None:
+    text = "## [Unreleased]\n\n## [0.5.0b1] - 2026-12-04\n\n- New defaults\n"
+    assert check_release.tag_changelog_problems(text, "0.5.0b1") == []
+    assert check_release.tag_changelog_problems(text, "0.5.0")
+
+
 def test_provisional_modules_say_so_in_docstring() -> None:
     for name in PROVISIONAL_MODULES:
         source = (ROOT / "src" / "python_wrap" / f"{name}.py").read_text(encoding="utf-8")

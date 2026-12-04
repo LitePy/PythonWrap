@@ -15,13 +15,13 @@ pytestmark = pytest.mark.sdk
 
 
 @pytest.mark.parametrize(
-    ("provider", "agent"),
-    [("openai", False), ("anthropic", False), ("openai", True)],
-    ids=["openai", "anthropic", "openai-agent"],
+    ("provider", "operation"),
+    [("openai", "tools"), ("anthropic", "tools"), ("openai", "agent"), ("openai", "structured")],
+    ids=["openai", "anthropic", "openai-agent", "openai-structured"],
 )
-def test_bound_provider_retries_and_charges_once(provider, agent):
+def test_bound_provider_retries_and_charges_once(provider, operation):
     integration = pytest.importorskip(f"langchain_{provider}")
-    agents = pytest.importorskip("langchain.agents") if agent else None
+    agents = pytest.importorskip("langchain.agents") if operation == "agent" else None
     model_type = integration.ChatOpenAI if provider == "openai" else integration.ChatAnthropic
     sdk = import_module(provider)
     http = import_module(
@@ -38,13 +38,14 @@ def test_bound_provider_retries_and_charges_once(provider, agent):
         if len(requests) <= 2:
             return http.Response(429, json={"error": {"message": "slow down"}})
         if provider == "openai":
+            content = '{"answer":"done"}' if operation == "structured" else "done"
             return http.Response(
                 200,
                 json={
                     "id": "chatcmpl-test",
                     "object": "chat.completion",
                     "model": "gpt-4o-mini",
-                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "done"}}],
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": content}}],
                     "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
                 },
             )
@@ -78,12 +79,24 @@ def test_bound_provider_retries_and_charges_once(provider, agent):
         events = []
         config = {"callbacks": [PythonWrapCallback(budget=budget)]}
         with fake_clock(), listening(events.append):
-            if agents is None:
-                result = guarded.bind_tools([lookup]).invoke("hello", config=config)
-            else:
+            if agents is not None:
                 graph = agents.create_agent(guarded, tools=[lookup])
                 outcome = graph.invoke({"messages": [{"role": "user", "content": "hello"}]}, config)
                 result = outcome["messages"][-1]
+            elif operation == "structured":
+                from pydantic import BaseModel
+
+                class Reply(BaseModel):
+                    answer: str
+
+                structured = guarded.with_structured_output(
+                    Reply, method="json_mode", include_raw=True
+                )
+                parsed = structured.invoke("Return JSON", config=config)
+                assert parsed["parsed"].answer == "done"
+                result = parsed["raw"]
+            else:
+                result = guarded.bind_tools([lookup]).invoke("hello", config=config)
 
     assert result.usage_metadata["total_tokens"] == 15
     assert guarded.model.max_retries == 0

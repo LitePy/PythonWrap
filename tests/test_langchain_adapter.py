@@ -123,6 +123,26 @@ def test_runnable_composes_and_batch_retains_budget() -> None:
     assert budget.spent().tokens == 30
 
 
+def test_provider_generation_cannot_bypass_the_guard() -> None:
+    guarded = guard_chat_model(FlakyModel(calls=[]))
+    with pytest.raises(AttributeError, match="not a guarded operation"):
+        guarded.generate([])
+
+
+def test_reply_without_usage_charges_estimated_input_tokens() -> None:
+    from langchain_core.runnables import RunnableLambda
+
+    from python_wrap.llm import estimate_tokens
+
+    budget = Budget(tokens=1000)
+    parsed_model = RunnableLambda(lambda prompt: {"name": "Paris"})
+    guarded = guard_chat_model(parsed_model, budget=budget)
+    prompt = "Return the name of the French capital"
+    assert guarded.invoke(prompt) == {"name": "Paris"}
+    assert asyncio.run(guarded.ainvoke(prompt)) == {"name": "Paris"}
+    assert budget.spent().tokens == 2 * estimate_tokens(input=prompt)
+
+
 def test_callback_charges_only_unguarded_calls() -> None:
     budget = Budget(tokens=1000)
     callback = PythonWrapCallback(budget=budget)
