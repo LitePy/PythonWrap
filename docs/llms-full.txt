@@ -902,7 +902,7 @@ outer: list[TimingRecord] = []
 inner: list[TimingRecord] = []
 
 @timing(callback=outer.append)                    # one record for the whole call
-@retry(max_attempts=3, delay=0.01, on=ValueError)
+@retry(max_attempts=3, delay=0.01, backoff=1, jitter=0, on=ValueError)
 @timing(callback=inner.append)                    # one record per attempt
 def flaky() -> None:
     raise ValueError
