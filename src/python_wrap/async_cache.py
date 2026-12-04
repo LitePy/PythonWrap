@@ -554,6 +554,7 @@ def amemoize(
         backend: AsyncCacheStore = store if store is not None else AsyncMemoryStore()
         build_key = _make_key_builder(func, False, key)
         name = _core.qualname(func)
+        lease_monitor = BackendMonitor("lease", name, "allow") if lock is not None else None
         hits = misses = 0
         stats_lock = _fork.ForkSafeLock()
         inflight: dict[tuple[int, Hashable], asyncio.Future[Any]] = {}
@@ -621,6 +622,7 @@ def amemoize(
                 wait=wait,
                 timeout=lock_wait if wait else None,
                 on_backend_error="allow",
+                _monitor=lease_monitor,
             )
 
         async def compute(k: Hashable, args: Any, kwargs: Any, refreshing: bool = False) -> Any:

@@ -17,6 +17,7 @@ from collections.abc import Callable
 from typing import Any, TypeVar, cast
 
 from python_wrap import _core, _fork
+from python_wrap._backend import BackendMonitor
 from python_wrap._runtime import call_key, seconds
 from python_wrap._scripts import Script
 
@@ -560,6 +561,7 @@ class Lease:
         timeout: float | None = None,
         renew: bool = True,
         on_backend_error: str | None = None,
+        _monitor: BackendMonitor | None = None,
     ) -> None:
         """Create a lease. ``on_backend_error`` is ``"raise"`` (the default, also when None:
         a store outage fails the call) or ``"allow"`` (enter without the lease, set
@@ -569,6 +571,7 @@ class Lease:
         if on_backend_error not in (None, "raise", "allow"):
             raise ValueError("Lease on_backend_error must be 'raise' or 'allow'")
         self.on_backend_error = on_backend_error or "raise"
+        self._monitor = _monitor
         self.degraded = False
         self.key = key
         self.backend: Any = backend if backend is not None else _LOCAL
@@ -604,6 +607,8 @@ class Lease:
         try:
             started = _core.monotonic()
             acquired = bool(self.backend.acquire(self.key, self.token, self.ttl, self.limit))
+            if self._monitor is not None:
+                self._monitor.succeeded()
             if acquired:
                 self._deadline = started + self.ttl
             return acquired
@@ -618,6 +623,9 @@ class Lease:
     def _degrade(self, exc: Exception) -> None:
         """Enter without the lease after a store error (``on_backend_error="allow"``)."""
         self.degraded = self._active = True
+        if self._monitor is not None:
+            self._monitor.failed(exc, "acquire")
+            return
         logging.getLogger("python_wrap").warning(
             "lease store failed for %r (%s); entering without the lease",
             self.key,
@@ -654,6 +662,8 @@ class Lease:
         try:
             started = _core.monotonic()
             acquired = bool(await self.backend.acquire(self.key, self.token, self.ttl, self.limit))
+            if self._monitor is not None:
+                self._monitor.succeeded()
             if acquired:
                 self._deadline = started + self.ttl
             return acquired
@@ -716,6 +726,9 @@ class Lease:
         self._sync_only()
         self._prepare()
         try:
+            if self._monitor is not None and self._monitor._skipping():
+                self.degraded = self._active = True
+                return self
             start = time.monotonic()
             attempt = 0
             try:
@@ -795,6 +808,9 @@ class Lease:
     async def __aenter__(self) -> Lease:
         self._prepare()
         try:
+            if self._monitor is not None and self._monitor._skipping():
+                self.degraded = self._active = True
+                return self
             loop = asyncio.get_running_loop()
             start = loop.time()
             attempt = 0

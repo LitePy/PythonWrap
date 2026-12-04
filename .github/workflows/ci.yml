@@ -282,7 +282,7 @@ jobs:
       - name: LangChain provider contracts
         if: matrix.versions.name == 'latest'
         run: >-
-          uv run --frozen --with langchain-openai --with langchain-anthropic
+          uv run --frozen --with langchain --with langchain-openai --with langchain-anthropic
           pytest tests/test_langchain_adapter.py tests/test_langchain_providers.py
 
       - name: LangChain minimum core contracts

@@ -178,7 +178,9 @@ explicitly on the backend or in `configure(backend_errors=...)` to pin it across
 Caches take `on_backend_error` too: `"allow"` (a miss, writes dropped) is their default, and
 `"local"` behaves like `"allow"`. Token windows default to `"local"`. Leases
 (`Lease(..., on_backend_error="allow")`) enter without the lease and set `degraded`; memoize
-uses that to compute the value when its lock store is down. `Lease` itself defaults to
+uses that to compute the value when its lock store is down. Cache decorators back off lease
+requests for one second after an acquisition error and report when Redis answers again.
+`Lease` itself defaults to
 `"raise"`, which `idempotent` and `single_instance` keep.
 
 <!-- skip -->

@@ -136,3 +136,4 @@ Tests exercise the oldest supported `langchain-core` and the current provider in
 The `ChatOpenAI` and `ChatAnthropic` tests stub HTTP at the transport and verify that
 rebuilding preserves credentials and the endpoint. Two 429 responses followed by a success
 make three requests through a tool-bound model and charge the budget once.
+The OpenAI case also runs through `langchain.agents.create_agent` with a guarded model.

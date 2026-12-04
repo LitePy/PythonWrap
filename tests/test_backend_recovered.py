@@ -7,18 +7,22 @@ falls back), the store comes back, and the next call must emit the recovery even
 
 from __future__ import annotations
 
+import time
 import uuid
 
 import pytest
 
+from python_wrap.caching import memoize
 from python_wrap.circuit import CircuitBreaker
 from python_wrap.coordination import RedisLock
 from python_wrap.events import listening
+from python_wrap.llm_shared import RedisTokenWindow
 from python_wrap.quotas import Quota, RedisWindow
 from python_wrap.retry import RetryBudget
 from python_wrap.shared import RedisBreakerState, RedisRetryBudget, SharedBulkhead
+from python_wrap.stores import RedisStore, json_codec
 
-KINDS = ["breaker", "window", "quota", "bulkhead", "budget"]
+KINDS = ["breaker", "window", "quota", "bulkhead", "budget", "cache", "tokens"]
 
 
 def _operation(kind: str, client: object):
@@ -48,6 +52,13 @@ def _operation(kind: str, client: object):
         # Deposits are batched in memory, so a withdrawal is the call that reaches the store.
         budget = RetryBudget(backend=RedisRetryBudget(client, f"rec-{tag}"))
         return budget.try_withdraw
+    if kind == "cache":
+        dumps, loads = json_codec()
+        store = RedisStore(client, tag, dumps=dumps, loads=loads, on_backend_error="raise")
+        return lambda: store.get("key")
+    if kind == "tokens":
+        window = RedisTokenWindow(client, tag, on_backend_error="raise")
+        return lambda: window.reserve(1, 100, 1)
     raise AssertionError(kind)
 
 
@@ -69,3 +80,27 @@ def test_backend_recovered_event_per_kind(kind, failing_then_recovering_client):
     recovered = [e for e in events if e.name == "backend.recovered"]
     assert len(recovered) == 1
     assert recovered[0].fields["backend"] == kind
+
+
+def test_cache_lease_backs_off_and_recovers_on_real_redis(failing_then_recovering_client):
+    client = failing_then_recovering_client
+    dumps, loads = json_codec()
+    store = RedisStore(client, f"lease-recovery-{uuid.uuid4().hex}:", dumps=dumps, loads=loads)
+
+    @memoize(store=store, lock=RedisLock(client), ttl=60)
+    def value(n):
+        return n
+
+    def lease_events():
+        return [event.name for event in events if event.fields.get("backend") == "lease"]
+
+    events = []
+    with listening(events.append):
+        client.down = True
+        assert [value(n) for n in range(100)] == list(range(100))
+        assert lease_events() == ["backend.error"]
+        client.down = False
+        time.sleep(1.05)
+        assert value(0) == value(0) == 0
+    assert lease_events() == ["backend.error", "backend.recovered"]
+    assert value.cache_info().hits == 1

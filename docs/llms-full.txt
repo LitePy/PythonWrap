@@ -2157,6 +2157,7 @@ Tests exercise the oldest supported `langchain-core` and the current provider in
 The `ChatOpenAI` and `ChatAnthropic` tests stub HTTP at the transport and verify that
 rebuilding preserves credentials and the endpoint. Two 429 responses followed by a success
 make three requests through a tool-bound model and charge the budget once.
+The OpenAI case also runs through `langchain.agents.create_agent` with a guarded model.
 
 ---
 
@@ -4337,7 +4338,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   What to retry, how long to wait, and when to stop, for HTTP calls.
 - `python_wrap.INJECTED`
   Constant: INJECTED
-- `python_wrap.Lease`: `Lease(key: str, *, backend: Any = None, ttl: float | str = 60, limit: int = 1, wait: bool = False, timeout: float | None = None, renew: bool = True, on_backend_error: str | None = None)`
+- `python_wrap.Lease`: `Lease(key: str, *, backend: Any = None, ttl: float | str = 60, limit: int = 1, wait: bool = False, timeout: float | None = None, renew: bool = True, on_backend_error: str | None = None, _monitor: BackendMonitor | None = None)`
   Single-use sync/async lease context with renewal and bounded acquisition wait.
 - `python_wrap.LeaseLost`
   A lease expired or could not be renewed while work was running.

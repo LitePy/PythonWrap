@@ -65,6 +65,9 @@ class _RespClient:
     def get(self, key: str) -> object:
         return self.execute("GET", key)
 
+    def set(self, key: str, value: bytes, *, px: int) -> object:
+        return self.execute("SET", key, value, "PX", px)
+
     def delete(self, *keys: str) -> object:
         return self.execute("DEL", *keys)
 

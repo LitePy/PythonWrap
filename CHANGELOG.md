@@ -57,6 +57,9 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 - HTTP policies honor a host's 429 pause without requiring a configured limiter.
 - Policies read a shared 429 pause before each attempt. Overlapping responses can extend
   the pause but cannot shorten it.
+- Cache decorators back off lease requests during a store outage and emit a recovery event
+  when the lease backend responds again.
+- Signed-pickle codec configuration reads its signing secret on Windows as well as POSIX.
 - Failed transactional idempotent calls remove their own unfinished claim.
 - Rebuilding LangChain provider models drops the original SDK clients so their retries
   are disabled while preserving the API settings and HTTP transports.

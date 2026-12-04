@@ -126,8 +126,11 @@ async def test_amemoize_lock_computes_when_lease_store_is_down() -> None:
         calls.append(n)
         return n * 2
 
-    assert await value(4) == 8
-    assert calls == [4]
+    events = []
+    with listening(events.append):
+        assert await value(4) == await value(4) == 8
+    assert calls == [4, 4]
+    assert sum(event.fields.get("backend") == "lease" for event in events) == 1
 
 
 def test_lease_allow_enters_degraded_without_release() -> None:

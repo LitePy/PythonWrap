@@ -89,10 +89,10 @@ Against a real Redis (local server, CPython 3.11, Apple M2 Pro), from
 | rate_limit (redis) | 97,673 |
 | memoize (redis hit) | 83,965 |
 
-The breaker row is low because a closed state is served from its `state_ttl` cache. The
-bulkhead pays two lease round trips plus starting its lease-renewal thread on every
-call; prefer it for calls that take far longer than that. Measure where your service
-runs: these numbers are mostly the network round trip.
+The breaker row is low because a closed state is served from its `state_ttl` cache.
+By default, each bulkhead call makes two lease round trips. A single renewal thread
+serves all synchronous leases in each process. Set `slot_idle=` to reuse a slot for
+nearby calls in the same process. An idle slot remains reserved during that window.
 
 For a one-hour run with the shared retry budget and bulkhead enabled, use
 `python benchmarks/soak.py --processes 2 --threads 8 --duration 3600 --limit 100 --bulkhead 4 --redis-url ...`.
@@ -103,6 +103,11 @@ A 60-second soak with 4 processes x 8 threads sharing one Redis breaker and a
 --limit 2000 --redis-url ...`) admitted 1,996 calls/s across all processes, sent 0.36
 dependency calls per logical call through the outage phases, ended with the breaker
 closed in every process and had no stuck lease or hang.
+
+The 0.4.2 branch also completed a 60-second run with four processes, four threads each,
+a shared retry budget, eight shared bulkhead slots and a 1,000 calls/s limit. On an
+Apple M2 Pro with CPython 3.11.16 and local Redis 8.0.2, it processed 110,489 calls,
+admitted 860 calls/s and ended with all four breakers closed and no slots held.
 
 A closed shared breaker answers from its cached state (`state_ttl`) and sends successes
 in batches, so most calls make no store round trip. The async rows use an awaited

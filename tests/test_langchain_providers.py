@@ -14,9 +14,14 @@ from python_wrap.testing import fake_clock
 pytestmark = pytest.mark.sdk
 
 
-@pytest.mark.parametrize("provider", ["openai", "anthropic"])
-def test_bound_provider_retries_and_charges_once(provider):
+@pytest.mark.parametrize(
+    ("provider", "agent"),
+    [("openai", False), ("anthropic", False), ("openai", True)],
+    ids=["openai", "anthropic", "openai-agent"],
+)
+def test_bound_provider_retries_and_charges_once(provider, agent):
     integration = pytest.importorskip(f"langchain_{provider}")
+    agents = pytest.importorskip("langchain.agents") if agent else None
     model_type = integration.ChatOpenAI if provider == "openai" else integration.ChatAnthropic
     sdk = import_module(provider)
     http = import_module(
@@ -71,10 +76,14 @@ def test_bound_provider_retries_and_charges_once(provider):
         budget = Budget(tokens=1000)
         guarded = guard_chat_model(model, budget=budget, attempts=3, retry={"delay": 0})
         events = []
+        config = {"callbacks": [PythonWrapCallback(budget=budget)]}
         with fake_clock(), listening(events.append):
-            result = guarded.bind_tools([lookup]).invoke(
-                "hello", config={"callbacks": [PythonWrapCallback(budget=budget)]}
-            )
+            if agents is None:
+                result = guarded.bind_tools([lookup]).invoke("hello", config=config)
+            else:
+                graph = agents.create_agent(guarded, tools=[lookup])
+                outcome = graph.invoke({"messages": [{"role": "user", "content": "hello"}]}, config)
+                result = outcome["messages"][-1]
 
     assert result.usage_metadata["total_tokens"] == 15
     assert guarded.model.max_retries == 0

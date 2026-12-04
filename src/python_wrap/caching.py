@@ -28,6 +28,7 @@ from typing import (
 )
 
 from python_wrap import _core, _fork
+from python_wrap._backend import BackendMonitor
 from python_wrap._runtime import name_digest, stable_digest
 
 __all__ = [
@@ -960,6 +961,7 @@ def memoize(
         if per_instance and fast_n == 0:
             raise TypeError("per_instance=True needs a method (a function taking self)")
         name = _core.qualname(f)
+        lease_monitor = BackendMonitor("lease", name, "allow") if lock_backend is not None else None
 
         def isolate(value: Any) -> Any:
             # Never copy while holding a cache lock: user __deepcopy__ methods may
@@ -1131,6 +1133,7 @@ def memoize(
                 wait=wait,
                 timeout=lock_wait if wait else None,
                 on_backend_error="allow",
+                _monitor=lease_monitor,
             )
 
         def cached_outcome(b: Any, k: Hashable) -> tuple[bool, Any]:

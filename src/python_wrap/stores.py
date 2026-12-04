@@ -78,11 +78,12 @@ def resolve_codec(value: Any) -> tuple[Callable[[Any], bytes], Callable[[bytes],
         env_name = value[1]
         if not isinstance(env_name, str) or not env_name:
             raise ValueError("signed-pickle codec needs the name of an environment variable")
-        secret = os.environb.get(os.fsencode(env_name))
-        if secret is None:
+        configured_secret = os.getenv(env_name)
+        if configured_secret is None:
             raise ValueError(
                 f"signed-pickle cache codec: environment variable {env_name} is not set"
             )
+        secret = os.fsencode(configured_secret)
         if len(secret) < 16:
             raise ValueError(
                 f"signed-pickle cache codec: secret in {env_name} must be at least 16 bytes"
