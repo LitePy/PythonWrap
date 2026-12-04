@@ -94,7 +94,7 @@ class Watch:
         source: PolicySource,
         interval: float,
         *,
-        strict: bool = False,
+        strict: bool = True,
         jitter: float = 0,
     ):
         self.registry, self.source, self.interval = registry, source, interval
@@ -263,7 +263,7 @@ class PolicyRegistry:
             watch.ensure_running()
 
     def watch(
-        self, source: PolicySource, interval: float = 30, *, strict: bool = False, jitter: float = 0
+        self, source: PolicySource, interval: float = 30, *, strict: bool = True, jitter: float = 0
     ) -> Watch:
         """Poll ``source`` every ``interval`` seconds and apply each changed mapping.
 
@@ -272,6 +272,9 @@ class PolicyRegistry:
         ``config.changed``. Runtime state carries over when a policy keeps its name: an
         open in-process breaker stays open under the new thresholds (shared breakers
         keep their state in the backend anyway).
+
+        Startup raises if the first poll fails. Pass ``strict=False`` to keep polling
+        after a failed initial load.
         """
         if interval <= 0:
             raise ValueError("interval must be positive")

@@ -16,7 +16,6 @@ prefork children, which otherwise each keep their own.
 from __future__ import annotations
 
 import contextvars
-import warnings
 from collections.abc import Sequence
 from typing import Any, NoReturn
 
@@ -223,7 +222,7 @@ def retry_countdown(
     delay: float = 5.0,
     backoff: float = 2.0,
     max_delay: float = 600.0,
-    jitter: float | str = 0.0,
+    jitter: float | str | None = None,
     respect_retry_after: bool = True,
     hint_jitter: float | None = None,
     min_delay: float = 0.0,
@@ -271,6 +270,8 @@ def retry_countdown(
     """
     from python_wrap.retry import _compute_delay, _hinted, _validate, retry_after_header
 
+    if jitter is None:
+        jitter = "equal" if delays is None else 0.0
     _validate(1, delay, backoff, max_delay, jitter, None, hint_jitter, min_delay)
     if delays is not None and not delays:
         raise ValueError("delays must not be empty")
@@ -295,7 +296,7 @@ def retry_task(
     delay: float = 5.0,
     backoff: float = 2.0,
     max_delay: float = 600.0,
-    jitter: float | str = 0.0,
+    jitter: float | str | None = None,
     respect_retry_after: bool = True,
     hint_jitter: float | None = None,
     min_delay: float = 0.0,
@@ -471,23 +472,7 @@ def resilient_task(
     return decorate
 
 
-_DEFAULT_SCOPE_WARNED = False
 _SCOPES = (None, "delivery", "arguments")
-
-
-def _warn_default_scope() -> None:
-    global _DEFAULT_SCOPE_WARNED
-    if _DEFAULT_SCOPE_WARNED:
-        return
-    _DEFAULT_SCOPE_WARNED = True
-    warnings.warn(
-        "idempotent_task() without scope= or key= keeps the arguments key in python-wrap "
-        "0.4.x; from 0.5.0 the default is scope='delivery' (one run per task id). Pass "
-        "scope='arguments' to keep today's behaviour or scope='delivery' to adopt the new "
-        "default.",
-        FutureWarning,
-        stacklevel=3,
-    )
 
 
 def _requeues(task: Any) -> int:
@@ -545,8 +530,7 @@ def idempotent_task(
     - ``"arguments"``: the key is the task name plus its arguments. Two calls with the same
       arguments within ``ttl`` are one run: use it only for work that is truly repeated by
       content.
-    - ``None`` (the 0.4.x default): the arguments key, with a `FutureWarning`. From 0.5.0 the
-      default is ``"delivery"``.
+    - ``None`` (the default): use the delivery scope.
 
     ``key=`` overrides both scopes.
 
@@ -588,8 +572,7 @@ def idempotent_task(
     allowed = (
         requeue_limit if requeue_limit is not None else math.ceil(lease_seconds / requeue_delay) + 2
     )
-    if scope is None and key is None:
-        _warn_default_scope()
+    scope = scope or "delivery"
 
     def derive(task: Any, *args: Any, **kwargs: Any) -> str:
         if isinstance(key, str):
@@ -636,7 +619,7 @@ def idempotent_task(
 
         wrapper.__python_wrap_layer__ = (  # type: ignore[attr-defined]
             "idempotent",
-            {"scope": scope or "arguments", "lease_ttl": lease_seconds},
+            {"scope": scope, "lease_ttl": lease_seconds},
         )
         return wrapper
 

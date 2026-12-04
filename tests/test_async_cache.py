@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import pickle
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -342,7 +343,7 @@ async def test_redis_store_roundtrip_and_ttl() -> None:
     assert isinstance(store, AsyncCacheStore)
     assert await store.get(("k",)) is None
     await store.set(("k",), ("v", None), 1.5)
-    assert await store.get(("k",)) == ("v", None)
+    assert await store.get(("k",)) == ["v", None]
     (stored_key,) = client.data
     assert stored_key.startswith("p:k2:") and "k" not in stored_key[5:]
     assert client.expiries[stored_key] == 1500
@@ -423,7 +424,7 @@ async def test_amemoize_with_pickle_redis_store() -> None:
     client = FakeAsyncRedis()
     calls = 0
 
-    @amemoize(ttl=60, store=AsyncRedisStore(client, "pk:"))
+    @amemoize(ttl=60, store=AsyncRedisStore(client, "pk:", dumps=pickle.dumps, loads=pickle.loads))
     async def f(n: int) -> tuple[int, int]:
         nonlocal calls
         calls += 1

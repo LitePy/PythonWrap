@@ -659,51 +659,23 @@ def _parse_hint(value: Any) -> float | None:
     return max(float(value), 0.0)
 
 
-#: Set once the default-change FutureWarning has been emitted in this process.
-_DEFAULT_CHANGE_WARNED = False
-_TIMING_ARGUMENTS = ("delay", "backoff", "jitter")
-
-
-def _warn_default_change(given: dict[str, Any], schedule: bool) -> None:
-    """Warn once per process when a call relies on the timing defaults that change in 0.5.0.
-
-    An explicit ``delays=`` schedule replaces those defaults, so it never warns.
-    """
-    global _DEFAULT_CHANGE_WARNED
-    if _DEFAULT_CHANGE_WARNED or schedule:
-        return
-    if any(given.get(name, _UNSET) is not _UNSET for name in _TIMING_ARGUMENTS):
-        return
-    if any(
-        config.retry_default(name, _UNSET, _MISSING) is not _MISSING for name in _TIMING_ARGUMENTS
-    ):
-        return
-    _DEFAULT_CHANGE_WARNED = True
-    warnings.warn(
-        "bare @retry waits 1 s, three times, with no jitter; the defaults change to "
-        "backoff=2, jitter='equal', max_delay=30 in 0.5.0; pass them explicitly or use "
-        "configure(retry=...) to keep the current behaviour",
-        FutureWarning,
-        stacklevel=4,
-    )
-
-
 def _resolve_defaults(*, schedule: bool = False, **given: Any) -> dict[str, Any]:
     """Fill arguments left unset from `python_wrap.config` (read at decoration time)."""
-    _warn_default_change(given, schedule)
-    return {k: config.retry_default(k, v, _RETRY_FALLBACK[k]) for k, v in given.items()}
+    fallback = _SCHEDULE_FALLBACK if schedule else _RETRY_FALLBACK
+    return {k: config.retry_default(k, v, fallback[k]) for k, v in given.items()}
 
 
 _RETRY_FALLBACK: dict[str, Any] = {
     "max_attempts": 3,
     "delay": 1.0,
-    "backoff": 1.0,
-    "max_delay": None,
-    "jitter": 0.0,
+    "backoff": 2.0,
+    "max_delay": 30.0,
+    "jitter": "equal",
     "max_time": None,
     "log_level": logging.WARNING,
     "budget": None,
 }
+_SCHEDULE_FALLBACK = {**_RETRY_FALLBACK, "max_delay": None, "jitter": 0.0}
 
 
 def _async_hooks(**hooks: Callable[..., Any] | None) -> list[str]:
@@ -722,6 +694,7 @@ class _Engine:
         delay: float,
         backoff: float,
         max_delay: float | None,
+        hint_max_delay: float | None,
         jitter: float | str,
         max_time: float | None,
         on: ExceptionTypes,
@@ -743,6 +716,7 @@ class _Engine:
         _check_budget(budget)
         self.name = name
         self.hint_jitter = None if hint_jitter is None else float(hint_jitter)
+        self.hint_max_delay = HINT_CEILING if hint_max_delay is None else hint_max_delay
         self.min_delay = float(min_delay)
         self.max_attempts = max_attempts
         self.delay = delay
@@ -851,7 +825,7 @@ class _Engine:
             if hint is not None:
                 return _hinted(
                     hint,
-                    HINT_CEILING if self.max_delay is None else self.max_delay,
+                    self.hint_max_delay,
                     self.hint_jitter,
                     self.min_delay,
                 )
@@ -1308,6 +1282,8 @@ def retry(
         "log_level": log_level,
         "budget": budget,
     }
+    hint_max_delay_arg = max_delay
+    hint_max_delay = config.retry_default("max_delay", hint_max_delay_arg, None)
     ds = _resolve_defaults(schedule=delays is not None, **given)
     max_attempts, delay, backoff = ds["max_attempts"], ds["delay"], ds["backoff"]
     max_delay, jitter, max_time, log_level = (
@@ -1339,7 +1315,7 @@ def retry(
     def decorate(f: Callable[P, R]) -> Callable[P, R]:
         stats = RetryStats()
 
-        def build_engine(resolved: dict[str, Any]) -> _Engine:
+        def build_engine(resolved: dict[str, Any], hint_cap: float | None) -> _Engine:
             return _Engine(
                 _core.qualname(f),
                 on=on,
@@ -1353,12 +1329,14 @@ def retry(
                 log_values=log_values,
                 stats=stats,
                 hint_jitter=hint_jitter,
+                hint_max_delay=hint_cap,
                 min_delay=min_delay,
                 **resolved,
             )
 
-        frozen_engine = build_engine(ds)
+        frozen_engine = build_engine(ds, hint_max_delay)
         live_engine: tuple[dict[str, Any], _Engine] | None = None
+        fallback = _SCHEDULE_FALLBACK if delays is not None else _RETRY_FALLBACK
 
         def current_engine() -> _Engine:
             nonlocal live_engine
@@ -1370,9 +1348,10 @@ def retry(
                 return cached[1]
             engine = build_engine(
                 {
-                    name: snapshot.get(name, _RETRY_FALLBACK[name]) if value is _UNSET else value
+                    name: snapshot.get(name, fallback[name]) if value is _UNSET else value
                     for name, value in given.items()
-                }
+                },
+                snapshot.get("max_delay") if hint_max_delay_arg is _UNSET else hint_max_delay_arg,
             )
             live_engine = snapshot, engine
             return engine
@@ -1659,6 +1638,7 @@ def retrying(
         ...     with attempt:
         ...         do_work()  # doctest: +SKIP
     """
+    hint_max_delay = config.retry_default("max_delay", max_delay, None)
     ds = _resolve_defaults(
         schedule=delays is not None,
         max_attempts=max_attempts,
@@ -1699,6 +1679,7 @@ def retrying(
             log_values=log_values,
             stats=RetryStats(),
             hint_jitter=hint_jitter,
+            hint_max_delay=hint_max_delay,
             min_delay=min_delay,
         )
     )

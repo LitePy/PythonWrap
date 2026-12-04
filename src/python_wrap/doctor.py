@@ -440,7 +440,7 @@ def _check(
                     "memoize uses a shared store with plain pickle: anyone who can write the "
                     "cache namespace can run code in every process that reads it. Pass "
                     "dumps=/loads= (for example json_codec()), or configure(cache_codec='json') "
-                    "for every store. Plain pickle becomes the JSON default in 0.5.0.",
+                    "for every store. JSON is the default when no codec is configured.",
                 )
             )
     found += _check_agents(layers, retries)

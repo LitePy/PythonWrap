@@ -4,10 +4,8 @@ Default limiters, breakers and bulkheads are in-process. Optional Redis backends
 coordination across workers; they take a client created by your application.
 
 When a shared store is down, breakers, rate windows, quotas, bulkheads and retry budgets
-raise by default (`on_backend_error="raise"`). Caches allow, and token windows fall back to
-a local bucket; see [store-down rules](#when-the-shared-store-is-down). Release 0.5.0 changes
-the default for these backends to `"local"`; set `configure(backend_errors="raise")` to keep
-today's behaviour after upgrading.
+fall back to process-local state by default. Set `configure(backend_errors="raise")`
+to restore error propagation. See [store-down rules](#when-the-shared-store-is-down).
 
 ## A run quota
 
@@ -168,12 +166,12 @@ Every shared backend takes the same option, `on_backend_error`:
 
 | Value | Effect |
 |---|---|
-| `"raise"` (0.4.x default) | The store error propagates. |
-| `"local"` | Use this process's own breaker, window, quota or bulkhead cap until the store answers. |
+| `"raise"` | The store error propagates. |
+| `"local"` (default) | Use this process's own breaker, window, quota or bulkhead cap until the store answers. |
 | `"allow"` | Admit the call and skip accounting. |
 
-The shared backend default changes from `"raise"` to `"local"` in 0.5.0. Set the mode
-explicitly on the backend or in `configure(backend_errors=...)` to pin it across releases.
+Set the mode explicitly on the backend or in `configure(backend_errors=...)` to override
+the built-in default.
 
 Caches take `on_backend_error` too: `"allow"` (a miss, writes dropped) is their default, and
 `"local"` behaves like `"allow"`. Token windows default to `"local"`. Leases

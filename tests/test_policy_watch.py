@@ -138,8 +138,10 @@ def test_global_registry_reports_generations_in_health() -> None:
     assert report["policies"]["generations"]["health-probe"] >= 1
 
 
-def test_strict_watch_rejects_invalid_source_at_start(tmp_path: Path) -> None:
+def test_watch_rejects_invalid_source_at_start_by_default(tmp_path: Path) -> None:
     path = tmp_path / "policies.json"
     path.write_text("{", encoding="utf-8")
     with pytest.raises(json.JSONDecodeError):
-        PolicyRegistry().watch(FileSource(path), strict=True)
+        PolicyRegistry().watch(FileSource(path))
+    watch = PolicyRegistry().watch(FileSource(path), strict=False)
+    watch.stop()

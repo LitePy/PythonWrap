@@ -45,9 +45,9 @@ from python_wrap.caching import (
     _ttl_seconds,
 )
 from python_wrap.stores import (
-    IMPLICIT_PICKLE_WARNING,
     KEY_FORMAT,
     InvalidSignature,
+    _json_dumps,
     json_codec,
     resolve_codec,
 )
@@ -172,15 +172,11 @@ class AsyncRedisStore:
     ``clear()`` that scans only this namespace and deletes in bounded batches (UNLINK
     where available).
 
-    Warning:
-        The default serializer is pickle. Only use it with a Redis instance you fully
-        trust; pass ``dumps``/``loads`` from `json_codec` otherwise.
-
     Args:
         client: A ``redis.asyncio`` client (awaitable get/set/delete, optionally unlink,
             and an async-iterator ``scan_iter``).
         prefix: A nonempty namespace unique to one cached function.
-        dumps: Serializer for entries; defaults to pickle.
+        dumps: Serializer for entries; defaults to JSON when neither hook is given.
         loads: Deserializer matching dumps.
         key_format: Optional function turning a cache key into a stable external key.
         on_backend_error: ``"allow"`` (a miss; writes are dropped), ``"raise"`` or ``"local"``
@@ -215,13 +211,7 @@ class AsyncRedisStore:
         if dumps is None and loads is None:
             from python_wrap.config import get_config
 
-            codec = get_config().get("cache_codec")
-            if codec is None:
-                import warnings
-
-                warnings.warn(IMPLICIT_PICKLE_WARNING, FutureWarning, stacklevel=2)
-                codec = (pickle.dumps, pickle.loads)
-            dumps, loads = resolve_codec(codec)
+            dumps, loads = resolve_codec(get_config().get("cache_codec") or "json")
         self.client, self.prefix = client, prefix + (f"v{version}:" if version else "")
         self.dumps, self.loads = dumps or pickle.dumps, loads or pickle.loads
         # Plain pickle on a shared store: doctor reports it (PW026).
@@ -546,6 +536,9 @@ def amemoize(
 
     stale_s = _ttl_seconds(stale_ttl)
     exc_types = _exception_types(cache_exceptions)
+    codec_store = store.store if isinstance(store, ThreadedStore) else store
+    if exc_types and getattr(codec_store, "dumps", None) is _json_dumps:
+        raise TypeError("cache_exceptions requires a codec that can serialize exceptions")
     exc_ttl = _ttl_seconds(exception_ttl) if exception_ttl is not None else ttl
 
     def decorate(func: F) -> F:

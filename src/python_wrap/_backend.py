@@ -37,7 +37,7 @@ def _set_default(value: str | None) -> None:
 
 def default_mode() -> str:
     """The mode used when a backend was built with no explicit mode."""
-    return _project_default or "raise"
+    return _project_default or "local"
 
 
 def resolve_mode(on_backend_error: str | None, fail_open: Any, owner: str, default: str) -> str:
@@ -80,13 +80,6 @@ class BackendMonitor:
             raise ValueError(f"on_backend_error must be one of {BACKEND_ERROR_MODES}")
         if retry_backend_after < 0:
             raise ValueError("retry_backend_after must be >= 0")
-        if on_backend_error is None and _project_default is None:
-            warnings.warn(
-                "the shared backend error default changes from 'raise' to 'local' in 0.5.0; "
-                "pass on_backend_error= or configure(backend_errors=...) to pick a mode",
-                FutureWarning,
-                stacklevel=1,
-            )
         self.kind, self.name = kind, name
         self._mode = on_backend_error
         self.retry_backend_after = retry_backend_after

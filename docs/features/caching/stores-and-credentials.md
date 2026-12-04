@@ -50,13 +50,11 @@ from python_wrap import configure
 configure(cache_codec=("signed-pickle", "APP_CACHE_SECRET"))
 ```
 
-A store built with no codec and no `cache_codec` default still uses plain pickle, which
-is the implicit default. It emits a `FutureWarning` (visible under the default warning
-filters) that names the fix. **In 0.5.0 the implicit default becomes JSON**, so a
-store that relies on pickle must name a codec before then. `doctor` reports a `memoize`
-on a store with plain pickle as PW026. Until 0.5.0, entries written with plain pickle
-still load; after it, pickle entries fail to decode and are treated as misses. Use
-`version=` to retire old entries at once.
+Shared Redis caches default to JSON. After upgrading, old pickle entries fail JSON
+decoding and are treated as misses. Set `version=` to retire the old namespace at once.
+JSON values must be serializable, and tuples decode as lists. To use `cache_exceptions`,
+select a codec that can serialize exceptions, such as a signed pickle codec.
+Doctor reports use of plain pickle as PW026.
 
 ### Failure modes
 

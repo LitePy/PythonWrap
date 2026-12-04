@@ -31,7 +31,7 @@ class FakeTask:
 
 @pytest.mark.parametrize(("retries", "expected"), [(0, 5), (1, 10), (2, 20), (3, 40), (9, 600)])
 def test_exponential_schedule_by_celery_retry_count(retries, expected):
-    assert retry_countdown(FakeTask(retries)) == expected
+    assert expected / 2 <= retry_countdown(FakeTask(retries)) <= expected
 
 
 def test_explicit_delays_repeat_the_last_entry():
@@ -48,7 +48,7 @@ def test_waits_requested_by_the_failure_win_and_are_capped():
     http_error.response = response  # type: ignore[attr-defined]
     assert retry_countdown(task, http_error) == 120
     assert retry_countdown(task, http_error, max_delay=60) == 60
-    assert retry_countdown(task, http_error, respect_retry_after=False) == 5
+    assert retry_countdown(task, http_error, respect_retry_after=False, jitter=0) == 5
 
 
 def test_hinted_waits_take_hint_jitter_and_min_delay():
@@ -78,7 +78,7 @@ def test_jitter_is_bounded():
 
 
 def test_task_without_request_counts_as_first_retry():
-    assert retry_countdown(object()) == 5
+    assert 2.5 <= retry_countdown(object()) <= 5
 
 
 @pytest.mark.parametrize(

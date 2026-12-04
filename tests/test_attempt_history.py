@@ -16,7 +16,7 @@ from python_wrap.observability import annotate_span, sentry_breadcrumbs
 
 
 def test_gave_up_exception_carries_one_record_per_attempt(fake_clock):
-    @retry(max_attempts=3, delay=1, backoff=2, on=ConnectionError)
+    @retry(jitter=0, max_attempts=3, delay=1, backoff=2, on=ConnectionError)
     def fetch() -> None:
         fake_clock.advance(0.5)
         raise ConnectionError("secret-host refused")

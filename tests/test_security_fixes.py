@@ -187,7 +187,15 @@ def test_huge_retry_after_cannot_park_a_worker(fake_clock, hint):
 def test_explicit_max_delay_still_wins_and_infinite_hints_are_ignored(fake_clock):
     attempts = []
 
-    @retry(max_attempts=3, delay=2, max_delay=30, on=Throttled, delay_from=lambda e: e.retry_after)
+    @retry(
+        max_attempts=3,
+        delay=2,
+        backoff=1,
+        jitter=0,
+        max_delay=30,
+        on=Throttled,
+        delay_from=lambda e: e.retry_after,
+    )
     def call() -> str:
         attempts.append(1)
         if len(attempts) == 1:

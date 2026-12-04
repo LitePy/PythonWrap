@@ -7,11 +7,11 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import math
 import os
 import pickle
 import re
-import warnings
 from collections.abc import Callable, Hashable
 from typing import Any
 
@@ -24,11 +24,6 @@ __all__ = ["RedisStore", "json_codec", "resolve_codec", "signed_pickle_codec"]
 
 SIGNED_PICKLE = "signed-pickle"
 """Codec name used in ``cache_codec=("signed-pickle", ENV_NAME)``."""
-
-IMPLICIT_PICKLE_WARNING = (
-    "implicit pickle cache codec is deprecated and becomes JSON in 0.5.0; pass dumps=/loads= "
-    "(for example json_codec()) or configure(cache_codec='json')"
-)
 
 
 class InvalidSignature(ValueError):
@@ -53,11 +48,13 @@ def signed_pickle_codec(secret: bytes) -> tuple[Callable[[Any], bytes], Callable
     return dumps, loads
 
 
+def _json_dumps(value: Any) -> bytes:
+    return json.dumps(value, separators=(",", ":")).encode()
+
+
 def json_codec() -> tuple[Callable[[Any], bytes], Callable[[bytes], Any]]:
     """Return a JSON codec for cache entries with JSON-compatible values."""
-    import json
-
-    return lambda value: json.dumps(value, separators=(",", ":")).encode(), json.loads
+    return _json_dumps, json.loads
 
 
 def resolve_codec(value: Any) -> tuple[Callable[[Any], bytes], Callable[[bytes], Any]]:
@@ -104,7 +101,7 @@ class RedisStore:
     Args:
         client: A synchronous Redis-compatible client.
         prefix: A nonempty namespace unique to one cached function.
-        dumps: Serializer for entries; defaults to pickle (trusted Redis data only).
+        dumps: Serializer for entries; defaults to JSON when neither hook is given.
         loads: Deserializer matching dumps.
         key_format: Optional function turning a cache key into a stable external key.
         on_backend_error: ``"allow"`` (a miss; writes are dropped), ``"raise"`` or ``"local"``
@@ -143,11 +140,7 @@ class RedisStore:
         if dumps is None and loads is None:
             from python_wrap.config import get_config
 
-            codec = get_config().get("cache_codec")
-            if codec is None:
-                warnings.warn(IMPLICIT_PICKLE_WARNING, FutureWarning, stacklevel=2)
-                codec = (pickle.dumps, pickle.loads)
-            dumps, loads = resolve_codec(codec)
+            dumps, loads = resolve_codec(get_config().get("cache_codec") or "json")
         self.client, self.prefix = client, prefix + (f"v{version}:" if version else "")
         self.dumps, self.loads = dumps or pickle.dumps, loads or pickle.loads
         # Plain pickle on a shared store lets anyone who can write the namespace run code

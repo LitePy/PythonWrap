@@ -50,7 +50,9 @@ call retains the settings it started with. A watched policy changes behaviour
 on every replica without a restart, for example to lower a rate limit or stop retries for one
 dependency during an incident. See [named policies](resilience/named-policies.md).
 
-A policy watch accepts `strict=True` to raise on a failed initial read or invalid mapping. Use `jitter=0.1` to vary the poll interval by up to 10 percent in either direction.
+A policy watch raises on a failed first read or invalid mapping by default. Pass `strict=False`
+to keep polling after a failed initial load. Use `jitter=0.1` to vary the poll interval by up
+to 10 percent in either direction.
 
 ## Keys
 

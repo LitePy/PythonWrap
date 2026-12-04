@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import pickle
 import sys
 import types
-import warnings
 
 import pytest
 
@@ -73,7 +73,7 @@ def test_unbounded_retry_is_an_error():
 
 
 def test_pw024_without_multiprocess_flag():
-    stack = policy(retry=retry(on=OSError))
+    stack = policy(retry=retry(on=OSError, backoff=1, jitter=0))
     assert "PW024" in codes(stack.explain())
     assert "PW024" in codes(explain(stack, multiprocess=True))
     safe = policy(retry=retry(on=OSError, backoff=2, jitter="full"))
@@ -501,9 +501,7 @@ class _FakeRedis:
 
 
 def test_pw026_implicit_pickle():
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", FutureWarning)
-        store = RedisStore(_FakeRedis(), "d:")
+    store = RedisStore(_FakeRedis(), "d:", dumps=pickle.dumps, loads=pickle.loads)
 
     @memoize(store=store, ttl=60)
     def price(sku: str) -> float:
@@ -535,9 +533,7 @@ def test_pw026_sees_a_store_wrapped_in_a_delegating_store():
         def __len__(self):
             return 0
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", FutureWarning)
-        inner = RedisStore(_FakeRedis(), "d:")
+    inner = RedisStore(_FakeRedis(), "d:", dumps=pickle.dumps, loads=pickle.loads)
 
     @memoize(store=Wrapped(inner), ttl=60)
     def price(sku: str) -> float:

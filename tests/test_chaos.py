@@ -262,7 +262,10 @@ def test_events() -> None:
 
 
 def test_policy_inner_retry_recovers(fake_clock) -> None:  # type: ignore[no-untyped-def]
-    @policy(retry=retry(max_attempts=3, delay=1, on=ConnectionError), inner=fault_point("pol.x"))
+    @policy(
+        retry=retry(jitter=0, backoff=1, max_attempts=3, delay=1, on=ConnectionError),
+        inner=fault_point("pol.x"),
+    )
     def fetch() -> str:
         return "data"
 

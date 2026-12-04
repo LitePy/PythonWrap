@@ -938,6 +938,11 @@ def memoize(
         raise ValueError("stale_ttl requires ttl")
     stale_s = _ttl_seconds(stale_ttl)
     exc_types = _exception_types(cache_exceptions)
+    if exc_types:
+        from python_wrap.stores import _json_dumps
+
+        if getattr(store, "dumps", None) is _json_dumps:
+            raise TypeError("cache_exceptions requires a codec that can serialize exceptions")
     exc_ttl_s = _ttl_seconds(exception_ttl) if exception_ttl is not None else ttl_s
     if exc_types and ttl_fn is not None and exception_ttl is None:
         raise ValueError("exception_ttl is required when ttl is a callable")

@@ -173,7 +173,7 @@ def test_validation(tmp_path):
 
 def test_error_propagates_not_healthy(tmp_path):
     backend = SQLiteBreakerState(tmp_path / "missing" / "dir" / "b.db")
-    breaker = CircuitBreaker(name="x", backend=backend)
+    breaker = CircuitBreaker(name="x", backend=backend, on_backend_error="raise")
     with pytest.raises(sqlite3.OperationalError):
         breaker.call(lambda: 1)
 

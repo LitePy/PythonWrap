@@ -148,7 +148,6 @@ threads.
 
 ## Serialization and trust
 
-Entries are stored as `(value, expires_at)` pairs. The default serializer is pickle,
-and unpickling bytes an attacker can write to Redis can execute arbitrary code, so use
-pickle only with a Redis instance you fully trust. For anything else pass
-`json_codec()`; values must then be JSON-serializable and tuples come back as lists.
+Entries are stored as `(value, expires_at)` pairs. The default serializer is JSON.
+Values must be JSON-serializable, and tuples come back as lists. Use a codec that
+supports exceptions if you set `cache_exceptions=`.

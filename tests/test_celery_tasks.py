@@ -186,14 +186,17 @@ def test_arguments_scope_keeps_old_behaviour() -> None:
     assert runs == [9]
 
 
-def test_default_scope_warns_in_0_4(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(pw_celery, "_DEFAULT_SCOPE_WARNED", False)
-    with pytest.warns(FutureWarning, match="0.5.0"):
-        idempotent_task()(lambda self: 1)
-    with warnings.catch_warnings(record=True) as seen:
-        warnings.simplefilter("always")
-        idempotent_task()(lambda self: 1)
-    assert not [w for w in seen if issubclass(w.category, FutureWarning)]
+def test_default_scope_uses_the_delivery_id() -> None:
+    runs = []
+
+    @idempotent_task()
+    def body(self: Task, n: int) -> int:
+        runs.append(n)
+        return n
+
+    assert body(Task("default-first"), 9) == body(Task("default-first"), 9) == 9
+    assert body(Task("default-second"), 9) == 9
+    assert runs == [9, 9]
 
 
 def test_key_overrides_scope_without_warning() -> None:

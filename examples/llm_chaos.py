@@ -25,7 +25,14 @@ class BadModelOutput(ValueError):
     pass
 
 
-@retry(max_attempts=5, delay=30.0, backoff=2, on=(RateLimitError, OverloadedError, BadModelOutput))
+@retry(
+    max_attempts=5,
+    delay=30.0,
+    backoff=2,
+    jitter=0,
+    max_delay=None,
+    on=(RateLimitError, OverloadedError, BadModelOutput),
+)
 def ask_weather(question: str) -> dict[str, object]:
     reply = llm.complete(messages=[{"role": "user", "content": question}])
     try:

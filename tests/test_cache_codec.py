@@ -95,25 +95,26 @@ def test_configure_rejects_unknown_codec_values():
         configure(cache_codec=("signed-pickle", 5))
 
 
-def test_implicit_pickle_warns_visibly():
-    with warnings.catch_warnings(record=True) as record:
-        warnings.simplefilter("always")
-        store = RedisStore(FakeRedis(), "w:")
-    futures = [w for w in record if issubclass(w.category, FutureWarning)]
-    assert len(futures) == 1
-    assert "0.5.0" in str(futures[0].message)
-    assert "json_codec" in str(futures[0].message)
-    assert store.implicit_pickle is True
+@pytest.mark.parametrize("store_type", [RedisStore, AsyncRedisStore])
+def test_shared_cache_defaults_to_json(store_type):
+    store = store_type(FakeRedis(), "json:")
+    assert store.dumps([1, 2]) == b"[1,2]"
+    assert store.loads(b"[1,2]") == [1, 2]
+    assert not store.implicit_pickle
 
 
-def test_implicit_pickle_warns_on_async_store():
-    class AsyncClient:
-        pass
+def test_json_stores_refuse_exception_caching():
+    from python_wrap import amemoize, memoize
+    from python_wrap.async_cache import ThreadedStore
 
-    with warnings.catch_warnings(record=True) as record:
-        warnings.simplefilter("always")
-        AsyncRedisStore(AsyncClient(), "w:")
-    assert any(issubclass(w.category, FutureWarning) for w in record)
+    store = RedisStore(FakeRedis(), "json:")
+    for decorator, backend in (
+        (memoize, store),
+        (amemoize, AsyncRedisStore(FakeRedis(), "json-async:")),
+        (amemoize, ThreadedStore(store)),
+    ):
+        with pytest.raises(TypeError, match="serialize exceptions"):
+            decorator(store=backend, cache_exceptions=LookupError)
 
 
 def test_explicit_codec_does_not_warn():

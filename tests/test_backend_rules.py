@@ -197,7 +197,9 @@ def test_bulkhead_queue_error_uses_fallback() -> None:
     assert bulkhead.active == 0
     assert backend.attempts == 2
 
-    strict = SharedBulkhead(1, backend=QueueFails(), name="bh-strict", max_waiting=1)
+    strict = SharedBulkhead(
+        1, backend=QueueFails(), name="bh-strict", max_waiting=1, on_backend_error="raise"
+    )
     with pytest.raises(ConnectionError):
         strict.acquire()
 
@@ -230,7 +232,7 @@ def test_quota_remaining_and_reset_use_monitor() -> None:
         assert quota.remaining == 10
     assert _names(events).count("backend.error") == 1
 
-    strict = Quota(10, name="q-strict", client=Dead(), key="q-strict")
+    strict = Quota(10, name="q-strict", client=Dead(), key="q-strict", on_backend_error="raise")
     with pytest.raises(ConnectionError):
         _ = strict.remaining
     with pytest.raises(ConnectionError):
@@ -272,7 +274,11 @@ def test_recovered_event_after_first_success(
 
 
 def test_raise_mode_logs_once_per_interval(caplog: pytest.LogCaptureFixture) -> None:
-    breaker = CircuitBreaker(name=f"log-{uuid.uuid4().hex[:6]}", backend=RedisBreakerState(Dead()))
+    breaker = CircuitBreaker(
+        name=f"log-{uuid.uuid4().hex[:6]}",
+        backend=RedisBreakerState(Dead()),
+        on_backend_error="raise",
+    )
     caplog.set_level(logging.WARNING)
     failures = 0
     for _ in range(1000):
@@ -299,6 +305,5 @@ def test_mode_lookup_does_not_copy_config(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(config, "get_config", counting)
     breaker = CircuitBreaker(name=f"mode-{uuid.uuid4().hex[:6]}", backend=RedisBreakerState(Dead()))
     for _ in range(100):
-        with pytest.raises(ConnectionError):
-            breaker.call(lambda: 1)
+        assert breaker.call(lambda: 1) == 1
     assert calls == 0

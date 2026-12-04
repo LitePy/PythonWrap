@@ -14,6 +14,7 @@ import pytest
 
 from python_wrap.caching import memoize
 from python_wrap.circuit import CircuitBreaker
+from python_wrap.config import configured
 from python_wrap.coordination import RedisLock
 from python_wrap.events import listening
 from python_wrap.llm_shared import RedisTokenWindow
@@ -65,9 +66,9 @@ def _operation(kind: str, client: object):
 @pytest.mark.parametrize("kind", KINDS)
 def test_backend_recovered_event_per_kind(kind, failing_then_recovering_client):
     proxy = failing_then_recovering_client
-    use = _operation(kind, proxy)
     events = []
-    with listening(events.append):
+    with configured(backend_errors="raise"), listening(events.append):
+        use = _operation(kind, proxy)
         use()  # healthy: no recovery event yet
         proxy.down = True
         with pytest.raises(ConnectionError):

@@ -114,7 +114,7 @@ class HttpRetryPolicy:
     delay: float = 0.5
     backoff: float = 2.0
     max_delay: float = 30.0
-    jitter: float | str = 0.0
+    jitter: float | str = "equal"
     statuses: frozenset[int] = RETRYABLE_STATUSES
     methods: frozenset[str] = IDEMPOTENT_METHODS
     retry_on: tuple[type[BaseException], ...] = (ConnectionError, TimeoutError, OSError)

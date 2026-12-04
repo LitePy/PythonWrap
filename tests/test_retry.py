@@ -35,6 +35,12 @@ from python_wrap.retry import (
 from python_wrap.testing import disable_retries, fast_mode
 
 
+@pytest.fixture(autouse=True)
+def deterministic_retry_timing():
+    with configured(retry={"backoff": 1, "jitter": 0, "max_delay": None}):
+        yield
+
+
 class Flaky:
     """Fails ``failures`` times, then returns ``"ok"``."""
 

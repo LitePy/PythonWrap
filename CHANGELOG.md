@@ -42,11 +42,19 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 - HTTP policies cap cached host state with `max_hosts` (default 1000), accept
   limiter and bulkhead mappings, and share 429 pauses through Redis.
 
-### Deprecated
+### Changed
 
-- Implicit shared backend error handling warns that the default switches from `"raise"`
-  to `"local"` in 0.5.0. Set `on_backend_error=` or `configure(backend_errors=...)`
-  to pin the desired mode. The 0.4.x behavior stays the same.
+- Retry defaults use exponential backoff, equal jitter, and a 30-second scheduled delay cap.
+  Pass `backoff=1, jitter=0, max_delay=None` to restore 0.4.x timing. Explicit delay schedules
+  keep their values. HTTP and Celery backoff use equal jitter by default.
+- Shared Redis caches default to JSON. Existing pickle entries are read as misses.
+  Choose an explicit codec if you need to cache exceptions or other Python objects.
+- Shared backends fall back to local state during an outage. Set
+  `configure(backend_errors="raise")` for 0.4.x behavior. Strict leases and idempotency
+  retain their existing error behavior.
+- Policy watches reject an invalid initial load by default. Pass `strict=False` to keep polling.
+- Celery idempotency defaults to the delivery ID. Pass `scope="arguments"` to retain the
+  0.4.x cache key and behavior.
 
 ### Fixed
 

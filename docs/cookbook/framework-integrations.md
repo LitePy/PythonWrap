@@ -173,8 +173,8 @@ def sync_orders(self, account_id: int) -> None: ...
   instead of sleeping, so the task waits in the queue and never holds a worker slot.
 - `idempotent_task(scope=..., store=..., ttl=...)` runs the body once per key. `scope="delivery"`
   keys on the task's id, so redeliveries and retries of one task run once while two tasks with
-  the same arguments each run. `scope="arguments"` keys on task name plus arguments (the 0.4.x
-  default, with a `FutureWarning`; it becomes `"delivery"` in 0.5.0). `key=` overrides both.
+  the same arguments each run. Delivery scope is the default. Pass `scope="arguments"` to
+  keep the 0.4.x key based on task name and arguments. `key=` overrides both.
   A delivery that finds the task running is re-queued after about `requeue_delay` seconds (with
   jitter); those re-queues are counted in the message headers and do not use the task's own
   `max_retries` by default. An explicit `max_retries=` uses Celery's standard retry counting.
@@ -191,7 +191,7 @@ def sync_orders(self, account_id: int) -> None: ...
 cases that matter; a crash between an external effect and its recorded result is the one case
 that can still run an effect twice (see the transactional store for that).
 
-| Situation | `scope="delivery"` | `scope="arguments"` (0.4.x default) |
+| Situation | `scope="delivery"` (default) | `scope="arguments"` |
 |---|---|---|
 | Broker delivers one task id twice (late ack, visibility timeout) | runs once | runs once |
 | Application retries a task after a failure (same id) | runs (a failed run stores no result) | runs (same) |

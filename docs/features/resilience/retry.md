@@ -46,8 +46,11 @@ For several workers, set a project default before decorating functions:
 chooses between half and all of it. A numeric jitter still adds up to that many
 seconds.
 
-!!! warning "Bare `@retry` defaults change in 0.5.0"
-    A bare `@retry` (or `retrying()`) with no `delay`, `backoff` or `jitter` waits 1 s, three times, with no jitter. This release emits one `FutureWarning` per process saying so. In 0.5.0 the fallback becomes `backoff=2`, `jitter="equal"` and `max_delay=30`. To keep today's behaviour, pass `delay=`, `backoff=` or `jitter=` explicitly, or set the values with `configure(retry={...})`. An explicit `delays=` schedule does not warn. The `doctor` reports PW024 (no backoff or jitter) and PW025 (retries every `Exception` with no `retry_if=` or `retry_if_result=`) for such retries.
+A bare `@retry` or `retrying()` uses exponential backoff and equal jitter. The first
+retry waits 0.5 to 1 second, and the second waits 1 to 2 seconds. Scheduled backoff is
+capped at 30 seconds. A server hint keeps its separate ceiling unless you set
+`max_delay=` explicitly. Explicit `delays=` schedules keep their exact values unless
+you configure a cap or jitter.
 
 ## When to use it
 
@@ -68,9 +71,9 @@ The wait before attempt `n + 1` is `min(delay * backoff ** (n - 1), max_delay) +
 | `max_attempts` | `3` | Total calls allowed. `None` retries forever. |
 | `delay` | `1.0` | Base wait in seconds. |
 | `delays` | `None` | Explicit nonempty delay sequence; repeat the last entry. Overrides `delay`/`backoff`, with the same cap and jitter. |
-| `backoff` | `1.0` | Multiplier applied after each failure (use `2` for exponential). |
-| `max_delay` | `None` | Cap on the backoff wait (before jitter). |
-| `jitter` | `0.0` | Up to this many random extra seconds, so many clients do not retry in lockstep. |
+| `backoff` | `2.0` | Multiplier applied after each failure (use `2` for exponential). |
+| `max_delay` | `30.0` | Cap on the backoff wait (before jitter). |
+| `jitter` | `"equal"` | Choose between half and all of the capped wait. A numeric value adds up to that many seconds. |
 | `max_time` | `None` | Total time budget in seconds from the first attempt. |
 | `on` | `Exception` | Exception type(s) that trigger a retry. Anything else propagates immediately. |
 | `retry_if` | `None` | Extra predicate on the exception; retry only if it returns `True`. May be `async def` for async functions. |
@@ -518,17 +521,15 @@ Sentry breadcrumbs so an error report shows what happened before the failure.
 
 Set `max_attempts`, `delay`, `backoff`, `max_delay`, `jitter`, `max_time`, `log_level` and `budget` once for the whole project with `python_wrap.config.configure(retry={...})`. See [Configuration](../configuration.md).
 
-To try the 0.5.0 timing defaults in a scoped block:
+To restore the 0.4.x timing defaults in a scoped block:
 
 ```python
 from python_wrap.config import configured
 
-with configured(retry={"backoff": 2, "jitter": "equal", "max_delay": 30}):
+with configured(retry={"backoff": 1, "jitter": 0, "max_delay": None}):
     # Decorate functions here to use these defaults.
     ...
 ```
-
-Setting any of `delay`, `backoff` or `jitter` here also silences the default-change warning.
 
 ## Logging
 
