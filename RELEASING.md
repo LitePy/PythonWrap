@@ -27,12 +27,15 @@ was removed; revoke the token it used at <https://pypi.org/manage/account/token/
    `pypi` and `testpypi`. Add yourself as a required reviewer on `pypi` so every real
    upload waits for one click.
 
-## 0.4.x compatibility
+## Active release branch
 
-Keep the existing retry, shared-cache codec, backend-error, policy-watch, and task
-idempotency defaults in 0.4.x. The planned default switches target 0.5.0. Keep the
-deprecated APIs available until the planned 0.6.0 removals. Review Unreleased entries
-against the patch-release policy before tagging.
+Use `release/0.6.0` for the combined release. It carries the fixes and features
+from the earlier 0.4.2 and 0.5.0 preparation branches, along with the 0.6.0 API
+removals. Its changelog compares the beta with the published `v0.4.0` tag.
+
+Before publishing a build that includes the removals, verify the compatibility
+window in the [deprecation policy](docs/project/stability.md#deprecation-policy).
+That window is measured from the release that actually shipped the deprecation.
 
 ## Every release
 

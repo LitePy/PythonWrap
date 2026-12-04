@@ -10,6 +10,12 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 ## [Unreleased]
 
+## [0.6.0b1] - 2026-12-04
+
+This beta consolidates the feature work, fixes, default changes and API removals
+since the last published `0.4.0` release. See the [0.6 migration guide] for the
+replacement APIs and metrics.
+
 ### Breaking changes
 
 - Redis cache stores and shared token windows no longer accept `fail_open=`. Use
@@ -20,8 +26,6 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
   digests for internal names, while `stable_digest` is for caller-supplied keys.
 - The deprecated LLM, agent and MCP imports leave the `python_wrap` package root.
   Use the documented submodule imports. The `mcp_guard` top-level entry point stays available.
-
-## [0.5.0b1] - 2026-12-04
 
 ### Security
 
@@ -993,8 +997,9 @@ Core:
 
 Initial release.
 
-[Unreleased]: https://github.com/LitePy/PythonWrap/compare/v0.5.0b1...HEAD
-[0.5.0b1]: https://github.com/LitePy/PythonWrap/compare/v0.4.0...v0.5.0b1
+[Unreleased]: https://github.com/LitePy/PythonWrap/compare/v0.6.0b1...HEAD
+[0.6.0b1]: https://github.com/LitePy/PythonWrap/compare/v0.4.0...v0.6.0b1
+[0.6 migration guide]: https://pythonwrap.readthedocs.io/en/latest/project/migration/#upgrading-to-06
 [0.4.0]: https://github.com/LitePy/PythonWrap/compare/v0.4.0b2...v0.4.0
 [0.4.0b1]: https://github.com/LitePy/PythonWrap/compare/v0.3.0...v0.4.0b1
 [0.3.0]: https://github.com/LitePy/PythonWrap/compare/v0.2.1...v0.3.0
