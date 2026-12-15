@@ -15,7 +15,7 @@ also work with fakes in your tests. Install the SDK you use yourself (the `opena
 | Problem | Tool |
 | --- | --- |
 | python-wrap retries x SDK retries = 12 requests per call | `no_sdk_retries(client)`, `llm_retry(owns_retries=True)`, doctor PW018 |
-| One wrapper for budget, retries, token limit and tracing | `guard_openai(client, ...)`, `guard_anthropic(client, ...)` |
+| One wrapper for budget, retries, token limit and tracing | `guard_openai(client, ...)`, `guard_anthropic(client, ...)`, `guard_google_genai(client, ...)` |
 | Token limit that knows what the provider knows | rate-limit headers read through `with_raw_response` |
 | A stream fails halfway through a tool call | `resume_safe(...)`, `StreamInterrupted`, doctor PW019 |
 | Prompt caching silently stops working | `CacheGuard` |
@@ -410,6 +410,44 @@ client = guard_openai(
     limiter_key=lambda kwargs: kwargs["model"],
 )
 client.embeddings.create(model="embed-east", input=["first document"])
+```
+
+## Google GenAI SDK clients
+
+`guard_google_genai(client, ...)` wraps a `google.genai.Client` (or any duck-typed
+equivalent, without importing `google-genai`) in a `GuardedGoogleGenAI` proxy with the
+same retry, `Budget`, `TokenRateLimiter`, `policy`, `trace`, `CacheGuard`, and
+`resume_safe` streaming layers:
+
+- Sync surface: `guarded.models.generate_content(...)` and `guarded.models.generate_content_stream(...)`.
+- Async surface on the **same** client: `await guarded.aio.models.generate_content(...)` and `await guarded.aio.models.generate_content_stream(...)` (both surfaces share one token limiter window).
+- Usage is read from `response.usage_metadata` (`prompt_token_count`, `candidates_token_count`, `thoughts_token_count`); streams are charged with the final chunk's usage.
+- Unwrapped attributes (`files`, `caches`, `chats`, `models.count_tokens`, ...) pass straight through to the original client.
+
+Because `google-genai` does not expose `with_options(max_retries=0)`, leave HTTP retry
+options disabled in `HttpOptions(retry_options=...)` when letting python-wrap own retries.
+
+```python
+from types import SimpleNamespace
+
+from python_wrap.adapters import guard_google_genai
+from python_wrap.llm import Budget
+
+
+class Models:
+    def generate_content(self, **kwargs: object) -> SimpleNamespace:
+        usage = SimpleNamespace(prompt_token_count=20, candidates_token_count=5)
+        return SimpleNamespace(model_version="gemini-2.5-flash", usage_metadata=usage)
+
+
+class Client:  # the shape of google.genai.Client
+    models = Models()
+
+
+spend = Budget(tokens=1_000)
+client = guard_google_genai(Client(), budget=spend, attempts=3)
+client.models.generate_content(model="gemini-2.5-flash", contents="hello")
+assert spend.spent().tokens == 25
 ```
 
 ## Doctor checks

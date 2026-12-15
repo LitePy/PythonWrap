@@ -199,6 +199,27 @@ python -m python_wrap doctor myapp.clients:users_policy myapp.jobs:sync_orders
 python -m python_wrap doctor --non-idempotent myapp.payments:charge
 python -m python_wrap doctor --strict myapp.clients:users_policy   # warnings fail too
 python -m python_wrap doctor --multiprocess myapp.clients:users_policy  # PW012 checks
+python -m python_wrap doctor --format json myapp.clients:users_policy
+python -m python_wrap doctor --format sarif myapp.clients:users_policy > doctor.sarif
 ```
 
-The exit status is 1 when any report has an error (or any finding with `--strict`).
+`--format` accepts `text` (default), `json`, or `sarif` (SARIF 2.1.0 for GitHub Code
+Scanning and CI pipelines; programmatically available via `report.to_sarif()` and
+`python_wrap.doctor.reports_to_sarif(reports)`). The exit status is 1 when any report has
+an error (or any finding with `--strict`).
+
+## Pre-commit hooks
+
+The repository ships `.pre-commit-hooks.yaml` with two hooks — `python-wrap-doctor`
+(text output) and `python-wrap-doctor-sarif` (SARIF 2.1.0 output) — so risky policy changes
+fail before merge:
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/LitePy/PythonWrap
+    rev: v0.6.0
+    hooks:
+      - id: python-wrap-doctor
+        args: ["--strict", "myapp.clients:users_policy", "myapp.jobs:sync_orders"]
+```

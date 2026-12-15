@@ -187,6 +187,32 @@ More of the toolkit, in a few lines each:
 
 Not sure which decorator you need? Start with [Choose a decorator](get-started/choosing.md).
 
+## Three tiers
+
+python-wrap is organized into three tiers so you only pull in what you need (top-level imports load lazily):
+
+<div class="grid cards" markdown>
+
+-   :material-shield-check-outline:{ .lg .middle } __1. Core resilience & concurrency__
+
+    ---
+
+    `retry`, `CircuitBreaker`, `timeout`, `deadline`, `policy`, `presets`, `memoize`, `rate_limit`, `Bulkhead`, `gather_limit`, `gather_settled`, `iter_timeout`, `retry_iter`, `batch_calls`, metrics, and [`python_wrap.testing`](testing/index.md). Zero dependencies.
+
+-   :material-server-network:{ .lg .middle } __2. Distributed, HTTP & web__
+
+    ---
+
+    [`python_wrap.http`](features/resilience/http-clients.md) transports, Redis/SQLite shared stores and breakers, ASGI/WSGI [`ResilienceMiddleware` and `IdempotencyMiddleware`](features/web-helpers.md), `propagation`, Celery tasks, Prometheus/OpenTelemetry exporters, and [`doctor`](features/resilience/presets-and-doctor.md).
+
+-   :material-robot-outline:{ .lg .middle } __3. AI & agent safety__
+
+    ---
+
+    [`python_wrap.llm`](features/ai/llm-calls.md) (`llm_retry`, `Budget`, `PriceTable`, `token_rate_limit`, `stream_timeout`, `llm_cache`), [`guard_openai` / `guard_anthropic` / `guard_google_genai`](features/ai/openai-anthropic.md), LangChain, agent tool safety, and MCP guards.
+
+</div>
+
 ## Principles
 
 <div class="grid cards" markdown>
@@ -265,10 +291,10 @@ Some of these tools cannot do everything (a thread timeout cannot stop the work,
 
     Complete recipes for HTTP clients, crawlers, FastAPI, Django, CLIs and tests.
 
--   :material-swap-horizontal:{ .lg .middle } __[Migrating from 0.1](project/migration.md)__
+-   :material-robot-outline:{ .lg .middle } __[AI & agents](features/ai/llm-calls.md)__
 
     ---
 
-    Every breaking change, with before and after code.
+    LLM retries, spend budgets, pluggable `PriceTable`, guarded OpenAI/Anthropic/Google GenAI clients, and agent tool safety.
 
 </div>

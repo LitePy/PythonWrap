@@ -29,7 +29,8 @@ For explanations and examples, start from the matching [feature page](../feature
 | Module | Contents |
 | --- | --- |
 | [concurrency](concurrency.md) | `timeout`, `Timeout`, `rate_limit`, `RateLimiter`, `Limit`, `limiter_of`, `throttle`, `debounce`, `singleflight`, `run_in_thread` |
-| [aio](aio.md) | `gather_limit`, `map_async`, `amap_iter`, `race`, `RaceFailed`, `run_sync` |
+| [aio](aio.md) | `gather_limit`, `gather_settled`, `SettledItem`, `SettledResult`, `map_async`, `amap_iter`, `race`, `RaceFailed`, `run_sync` |
+| [streaming](streaming.md) | `iter_timeout`, `retry_iter` |
 | [bulkhead](bulkhead.md) | `Bulkhead`, `limit_concurrency`, `Limited` |
 | [periodic](periodic.md) | `periodic`, `Periodic`, `AsyncPeriodic` |
 
@@ -58,14 +59,14 @@ For explanations and examples, start from the matching [feature page](../feature
 | [testing](testing.md) | `fast_mode`, `fake_clock`, `FakeClock`, `disabled`, `assert_retried`, `assert_cache_hit`, `disable_retries`, `disable_rate_limits`, `disable_caching`, `overrides`, `spy`, `spy_on`, `eventually`, `eventually_sync` |
 | [errors](errors.md) | `PythonWrapError`, `TimeoutExpired`, `RateLimitExceeded`, `CircuitOpenError`, `BulkheadFull`, `BatchError`, `ValidationError`, `ArgumentTypeError` |
 
-## Production integration helpers (0.3)
+## Production integration helpers
 
 | Module | Contents |
 | --- | --- |
 | [stores](stores.md) | `RedisStore` |
 | [credentials](credentials.md) | `expiring`, `Expiring` |
 | [redaction](redaction.md) | `redact`, `is_sensitive`, `segments`, `DEFAULT_REDACT` |
-| [policies](policies.md) | `PolicyRegistry`, `policies`, `resilient` |
+| [policies](policies.md) | `PolicyRegistry`, `policies`, `resilient`, `load_from_toml`, `load_from_env` |
 | [predicates](predicates.md) | `Predicate`, `in_cause_chain`, `sqlstate`, `message_contains` |
 | [coordination](coordination.md) | `Lease`, `LocalLease`, `RedisLock`, `RedisSemaphore`, `AsyncRedisLock`, `AsyncRedisSemaphore`, `PgAdvisoryLock`, `SqlAppLock`, `single_instance`, `AlreadyRunning`, `LeaseLost` |
 | [idempotency](idempotency.md) | `idempotent`, `MemoryResultStore`, `SqlResultStore` |
@@ -81,6 +82,7 @@ For explanations and examples, start from the matching [feature page](../feature
 | [fastapi](fastapi.md) | `install`, `ContextMiddleware` |
 | [django](django.md) | `ContextMiddleware` |
 | [celery](celery.md) | `install`, `TaskContext` |
+| [web](web.md) | `ResilienceMiddleware`, `WsgiResilienceMiddleware`, `IdempotencyMiddleware`, `WsgiIdempotencyMiddleware`, `problem_response`, `ratelimit_headers`, `too_many_requests` |
 
 Framework helpers and OpenTelemetry `enable` are imported from their submodules.
 The top-level objects `policies` and `health` are registries, just as `retry`, `policy`,

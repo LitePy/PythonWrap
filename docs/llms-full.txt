@@ -1203,6 +1203,9 @@ work with any client, or with your own HTTP code.
 - `response.usage.input_tokens` / `output_tokens` (Anthropic style; cache reads and
   writes are added to the input count, which over- rather than under-counts);
 - `response.usage.prompt_tokens` / `completion_tokens` (OpenAI style);
+- `response.usage_metadata.prompt_token_count` / `candidates_token_count` (Google GenAI /
+  Gemini style; `thoughts_token_count` is added to the output count);
+- `response.usage.inputTokens` / `outputTokens` (AWS Bedrock Converse style);
 - the same keys on a dict;
 - a `usage=` callable you pass, returning a `Usage`, an `(input, output)` tuple or a
   usage mapping.
@@ -1293,6 +1296,24 @@ Failed calls spend nothing.
 Price lookup uses the longest key the model name starts with (`"m-large"` prices
 `"m-large-2025-01"`), then `"*"`. With a `usd=` limit, a model without a price raises
 `LookupError`, because silently counting it as free would defeat the budget.
+
+#### Pluggable price tables
+
+Use `PriceTable` to load model pricing from JSON (file path or string) or build an
+immutable table with overrides, and `register_prices` / `default_prices` / `reset_prices`
+to set process-wide defaults that `Budget(usd=...)` uses whenever `prices=None`:
+
+```python
+from python_wrap.llm import PriceTable, default_prices, register_prices, reset_prices
+
+table = PriceTable.from_json('{"gemini-2.5-flash": [0.15, 0.6], "*": {"input": 2, "output": 8}}')
+custom = table.with_overrides({"gemini-2.5-flash": (0.1, 0.4)})
+assert custom.lookup("gemini-2.5-flash-001") == (0.1, 0.4)
+
+register_prices(custom)
+assert default_prices().lookup("gemini-2.5-flash") == (0.1, 0.4)
+reset_prices()  # clear process-wide defaults (useful in tests)
+```
 
 The `per=` scope picks the counter:
 
@@ -1593,7 +1614,7 @@ also work with fakes in your tests. Install the SDK you use yourself (the `opena
 | Problem | Tool |
 | --- | --- |
 | python-wrap retries x SDK retries = 12 requests per call | `no_sdk_retries(client)`, `llm_retry(owns_retries=True)`, doctor PW018 |
-| One wrapper for budget, retries, token limit and tracing | `guard_openai(client, ...)`, `guard_anthropic(client, ...)` |
+| One wrapper for budget, retries, token limit and tracing | `guard_openai(client, ...)`, `guard_anthropic(client, ...)`, `guard_google_genai(client, ...)` |
 | Token limit that knows what the provider knows | rate-limit headers read through `with_raw_response` |
 | A stream fails halfway through a tool call | `resume_safe(...)`, `StreamInterrupted`, doctor PW019 |
 | Prompt caching silently stops working | `CacheGuard` |
@@ -1988,6 +2009,44 @@ client = guard_openai(
     limiter_key=lambda kwargs: kwargs["model"],
 )
 client.embeddings.create(model="embed-east", input=["first document"])
+```
+
+### Google GenAI SDK clients
+
+`guard_google_genai(client, ...)` wraps a `google.genai.Client` (or any duck-typed
+equivalent, without importing `google-genai`) in a `GuardedGoogleGenAI` proxy with the
+same retry, `Budget`, `TokenRateLimiter`, `policy`, `trace`, `CacheGuard`, and
+`resume_safe` streaming layers:
+
+- Sync surface: `guarded.models.generate_content(...)` and `guarded.models.generate_content_stream(...)`.
+- Async surface on the **same** client: `await guarded.aio.models.generate_content(...)` and `await guarded.aio.models.generate_content_stream(...)` (both surfaces share one token limiter window).
+- Usage is read from `response.usage_metadata` (`prompt_token_count`, `candidates_token_count`, `thoughts_token_count`); streams are charged with the final chunk's usage.
+- Unwrapped attributes (`files`, `caches`, `chats`, `models.count_tokens`, ...) pass straight through to the original client.
+
+Because `google-genai` does not expose `with_options(max_retries=0)`, leave HTTP retry
+options disabled in `HttpOptions(retry_options=...)` when letting python-wrap own retries.
+
+```python
+from types import SimpleNamespace
+
+from python_wrap.adapters import guard_google_genai
+from python_wrap.llm import Budget
+
+
+class Models:
+    def generate_content(self, **kwargs: object) -> SimpleNamespace:
+        usage = SimpleNamespace(prompt_token_count=20, candidates_token_count=5)
+        return SimpleNamespace(model_version="gemini-2.5-flash", usage_metadata=usage)
+
+
+class Client:  # the shape of google.genai.Client
+    models = Models()
+
+
+spend = Budget(tokens=1_000)
+client = guard_google_genai(Client(), budget=spend, attempts=3)
+client.models.generate_content(model="gemini-2.5-flash", contents="hello")
+assert spend.spent().tokens == 25
 ```
 
 ### Doctor checks
@@ -3486,6 +3545,8 @@ Source: https://pythonwrap.readthedocs.io/api/adapters/
 
 ::: python_wrap.adapters.anthropic
 
+::: python_wrap.adapters.google_genai
+
 ::: python_wrap.adapters._sdk
 
 ---
@@ -3792,9 +3853,30 @@ python -m python_wrap doctor myapp.clients:users_policy myapp.jobs:sync_orders
 python -m python_wrap doctor --non-idempotent myapp.payments:charge
 python -m python_wrap doctor --strict myapp.clients:users_policy   # warnings fail too
 python -m python_wrap doctor --multiprocess myapp.clients:users_policy  # PW012 checks
+python -m python_wrap doctor --format json myapp.clients:users_policy
+python -m python_wrap doctor --format sarif myapp.clients:users_policy > doctor.sarif
 ```
 
-The exit status is 1 when any report has an error (or any finding with `--strict`).
+`--format` accepts `text` (default), `json`, or `sarif` (SARIF 2.1.0 for GitHub Code
+Scanning and CI pipelines; programmatically available via `report.to_sarif()` and
+`python_wrap.doctor.reports_to_sarif(reports)`). The exit status is 1 when any report has
+an error (or any finding with `--strict`).
+
+### Pre-commit hooks
+
+The repository ships `.pre-commit-hooks.yaml` with two hooks — `python-wrap-doctor`
+(text output) and `python-wrap-doctor-sarif` (SARIF 2.1.0 output) — so risky policy changes
+fail before merge:
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/LitePy/PythonWrap
+    rev: v0.6.0
+    hooks:
+      - id: python-wrap-doctor
+        args: ["--strict", "myapp.clients:users_policy", "myapp.jobs:sync_orders"]
+```
 
 ---
 
@@ -4446,7 +4528,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
 - `python_wrap.WebhookAlerter`: `WebhookAlerter(url: str, *, format: str = 'json', on: Iterable[str | CircuitState] = ('open',), cooldown: float = 300.0, timeout: float = 5.0, sender: Sender | None = None, include_recovery: bool = True, context: Mapping[str, Any] | None = None)`
   Post a chat message when a circuit breaker reaches a chosen state.
 - `python_wrap.__version__`
-  Constant: '0.6.0b1'
+  Constant: '0.6.0b2'
 - `python_wrap.ainvalidate_tags`: `ainvalidate_tags(*names: str, client: Any = None, require_shared: bool = False) -> int`
   `invalidate_tags` for ``redis.asyncio`` clients (amemoize with AsyncRedisStore).
 - `python_wrap.amap_iter`: `amap_iter(fn: Callable[[T], Awaitable[R]], items: Iterable[T] | AsyncIterable[T], *, limit: int, ordered: bool = True, return_exceptions: bool = False) -> AsyncGenerator[Any, None]`
@@ -4860,7 +4942,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
 - `python_wrap.decorators`
   Compatibility module: v0.1 imported everything from ``python_wrap.decorators``.
 - `python_wrap.decorators.__version__`
-  Constant: '0.6.0b1'
+  Constant: '0.6.0b2'
 - `python_wrap.devtools`
   Developer tools: deprecation warnings, mock data and decorator composition.
 - `python_wrap.django`

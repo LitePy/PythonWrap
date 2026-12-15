@@ -40,17 +40,38 @@ Supported configuration roles are `fallback`, `cache`, `limiter`, `bulkhead`, `b
 cache/limiter/bulkhead/breaker/retry/timeout, with fallback outside them.
 
 `load_from_mapping()` validates a complete mapping before applying it. YAML parsing is
-left to the application; pass the resulting mapping. `load_from_env(prefix="PW_POLICY_")`
-reads each matching environment variable as a JSON policy object. Names are case-sensitive:
-`PW_POLICY_CATALOG` defines `CATALOG`, not `catalog`. `describe()` exposes role order and
+left to the application; pass the resulting mapping. `describe()` exposes role order and
 generation without printing client objects or credentials.
+
+### Loading from TOML and environment overrides
+
+`load_from_toml(path, *, section=("tool", "python-wrap", "policies"), strict=True)` loads
+named policies directly from `pyproject.toml` (or any standalone TOML file with `section=()`).
+Pass `strict=False` to return `{}` when the section is absent.
+
+```toml
+# pyproject.toml
+[tool.python-wrap.policies.payments.retry]
+max_attempts = 3
+delay = 0.5
+
+[tool.python-wrap.policies.payments]
+timeout = 5.0
+```
+
+`load_from_env(prefix="PW_", environ=None, *, base=None)` reads prefixed environment
+variables using `__` for nesting (names and keys are lowercased, and values are coerced from
+JSON/numbers/booleans) and optionally deep-merges them on top of a `base` mapping:
 
 <!-- skip -->
 ```python
 from python_wrap import policies
 
-# For example: PW_POLICY_CATALOG='{"retry":{"max_attempts":3,"delay":0.5}}'
-policies.load_from_env()
+# Load defaults from pyproject.toml ([tool.python-wrap.policies])
+policies.load_from_toml("pyproject.toml")
+
+# Override via env: PW_PAYMENTS__RETRY__MAX_ATTEMPTS=5  PW_PAYMENTS__TIMEOUT=10
+policies.load_from_env(prefix="PW_")
 ```
 
 ## Live changes from a source

@@ -6,4 +6,6 @@
 
 ::: python_wrap.adapters.anthropic
 
+::: python_wrap.adapters.google_genai
+
 ::: python_wrap.adapters._sdk

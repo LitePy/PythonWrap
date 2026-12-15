@@ -22,10 +22,12 @@ asyncio.run(main())
 | Helper | One-line behaviour |
 | --- | --- |
 | [`gather_limit`](#gather_limit) | `asyncio.gather`, but at most `limit` run at once. |
+| [`gather_settled`](#gather_settled) | Partial-failure bounded fan-out with optional overall `timeout`, returning a `SettledResult`. |
 | [`map_async`](#map_async-and-amap_iter) | Apply an async function to every item, `limit` at a time; get a list. |
 | [`amap_iter`](#map_async-and-amap_iter) | Same, as an async generator: results stream out. |
 | [`race`](#race) | First success wins; the others are cancelled. |
 | [`run_sync`](#run_sync) | Run a coroutine from sync code (never inside a running loop). |
+| [`iter_timeout` / `retry_iter`](#streaming-iter_timeout-and-retry_iter) | Sync/async generator timeouts (`first_item`, `item_gap`, `total`) and duplicate-safe retries. |
 
 To cap calls to one function or resource across your whole program, use a [Bulkhead](bulkheads.md) instead.
 
@@ -77,6 +79,31 @@ asyncio.run(main())
 ```
 
 Tasks and futures are accepted too, but they are already running when you pass them, so `limit` cannot delay them; pass coroutines to get the cap.
+
+## gather_settled
+
+When a partial result is useful (fanning out across shards or microservices), `gather_settled(*awaitables, limit=None, timeout=None)` runs every awaitable without failing early and returns a `SettledResult` of `SettledItem(index, value, error)` records in input order. With `timeout=`, unfinished awaitables are cancelled and recorded as `TimeoutExpired` while completed ones keep their values.
+
+```python
+import asyncio
+from python_wrap import gather_settled
+
+async def fetch(n: int) -> str:
+    if n == 1:
+        raise ConnectionError("shard 1 down")
+    return f"shard-{n}"
+
+async def main() -> None:
+    settled = await gather_settled(fetch(0), fetch(1), fetch(2), limit=2, timeout=5.0)
+    assert not settled.all_ok and settled.any_ok
+    assert settled.values() == ["shard-0", "shard-2"]
+    assert [(i, type(e).__name__) for i, e in settled.errors()] == [(1, "ConnectionError")]
+    assert settled.raise_if_empty() == ["shard-0", "shard-2"]
+
+asyncio.run(main())
+```
+
+Use `settled.ok_items`, `settled.failed_items`, `settled.raise_if_empty()`, or `settled.raise_if_any_failed()` to inspect or enforce thresholds.
 
 ## map_async and amap_iter
 
@@ -197,6 +224,36 @@ assert run_sync(fetch_total(4, 5)) == 9
 
 There is deliberately **no nested-event-loop magic**. Called while an event loop is running in the current thread, `run_sync` raises `RuntimeError` (and closes the coroutine so you get no "never awaited" warning). Inside async code, `await` instead; from sync code that runs inside a loop, move the sync code to a thread with `asyncio.to_thread`.
 
+## Streaming: `iter_timeout` and `retry_iter`
+
+`python_wrap.streaming` (also importable from top-level `python_wrap`) provides timeout and retry wrappers for both sync and async generators and iterables:
+
+- **`iter_timeout(source=None, *, first_item=None, item_gap=None, total=None)`** raises `TimeoutExpired` when a stream takes too long before the first item, between items, or overall (an active `deadline()` also applies), and closes the underlying iterator (`close()` / `aclose()`). Works directly on an iterable or as a decorator on a generator function.
+- **`retry_iter(*, max_attempts=3, delay=0.5, backoff=2.0, max_delay=30.0, jitter="equal", on=Exception, retry_if=None, before_first_only=True)`** restarts a sync or async generator function on failure. By default (`before_first_only=True`), only failures before the first yielded item are retried so no item is duplicated; pass `before_first_only=False` to restart from scratch mid-stream. Waits respect `fast_mode()` and `fake_clock()`.
+
+```python
+import asyncio
+from python_wrap import iter_timeout, retry_iter
+
+attempts = 0
+
+@iter_timeout(first_item=1.0, item_gap=0.5, total=10.0)
+@retry_iter(max_attempts=3, delay=0, on=ConnectionError)
+async def stream_events():
+    global attempts
+    attempts += 1
+    if attempts == 1:
+        raise ConnectionError("connect failed before first item")
+    for i in range(3):
+        yield i
+
+async def main() -> None:
+    items = [x async for x in stream_events()]
+    assert items == [0, 1, 2] and attempts == 2
+
+asyncio.run(main())
+```
+
 ## Testing
 
 The `race` timeout runs on real time even under `fast_mode()` and `fake_clock()`. The helpers add no events of their own.
@@ -205,4 +262,4 @@ The `race` timeout runs on real time even under `fast_mode()` and `fake_clock()`
 
 - [Bulkheads](bulkheads.md) (including the warning about bulkheads inside a global limit), [run_in_thread](run-in-thread.md), [Hedge](../resilience/hedge.md)
 - [Async and methods](../../get-started/async-and-methods.md)
-- [API reference](../../api/aio.md)
+- [API reference](../../api/aio.md) and [Streaming API](../../api/streaming.md)

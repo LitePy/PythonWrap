@@ -258,6 +258,7 @@ nav:
       - Concurrency and limits:
           - Concurrency: api/concurrency.md
           - Async helpers: api/aio.md
+          - Streaming: api/streaming.md
           - Bulkhead: api/bulkhead.md
           - Adaptive limits: api/adaptive.md
           - Graceful shutdown: api/lifecycle.md
