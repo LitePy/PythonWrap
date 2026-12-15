@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import builtins
 import json
+import math
 import os
 import random
+import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol, TypeVar, cast
 
@@ -328,14 +330,93 @@ class PolicyRegistry:
         for name, generation in changed:
             _core.emit("config.changed", name, generation=generation)
 
-    def load_from_env(self, prefix: str = "PW_POLICY_") -> None:
-        """Read NAME={JSON policy settings} from env; existing names are case-sensitive."""
-        mapping = {
-            key[len(prefix) :]: json.loads(value)
-            for key, value in os.environ.items()
-            if key.startswith(prefix)
-        }
+    def load_from_toml(
+        self,
+        path: str | Path,
+        *,
+        section: Sequence[str] = ("tool", "python-wrap", "policies"),
+        strict: bool = True,
+    ) -> dict[str, Policy]:
+        """Load named policies from a TOML file (e.g. ``pyproject.toml`` or ``policies.toml``).
+
+        Navigates ``section`` (use ``section=()`` for a top-level policies table). When
+        the section is absent, raises ``KeyError`` if ``strict=True`` or returns ``{}``
+        if ``strict=False``.
+        """
+        toml_mod = _load_toml_module()
+        with Path(path).open("rb") as fh:
+            data: Any = toml_mod.load(fh)
+        current: Any = data
+        for key in section:
+            if not isinstance(current, Mapping) or key not in current:
+                if strict:
+                    dotted = ".".join(section)
+                    raise KeyError(f"TOML section {dotted!r} not found in {path}")
+                return {}
+            current = current[key]
+        if not isinstance(current, Mapping):
+            dotted = ".".join(section)
+            raise ValueError(f"TOML section {dotted!r} must be a mapping")
+        self.load_from_mapping(current)
+        with self._lock:
+            return {name: self._compiled[name] for name in current}
+
+    def load_from_env(
+        self,
+        prefix: str = "PW_",
+        environ: Mapping[str, str] | None = None,
+        *,
+        base: Mapping[str, Any] | None = None,
+    ) -> dict[str, Policy]:
+        """Load named policies from prefixed environment variables using ``__`` nesting.
+
+        For example, ``PW_PAYMENTS__RETRY__MAX_ATTEMPTS=5`` maps to
+        ``{"payments": {"retry": {"max_attempts": 5}}}``. Policy names, layer names,
+        and option keys are lowercased. When ``base`` is provided, environment
+        overrides are deep-merged on top of ``base``.
+        """
+        if not isinstance(prefix, str) or not prefix:
+            raise ValueError("prefix must be a non-empty string")
+        source = os.environ if environ is None else environ
+        parsed_entries: list[tuple[list[str], str, Any]] = []
+        for key, raw_value in source.items():
+            if not key.startswith(prefix):
+                continue
+            remainder = key[len(prefix) :]
+            parts = [part.lower() for part in remainder.split("__")]
+            if not remainder or any(not part for part in parts):
+                raise ValueError(f"invalid policy environment variable {key!r}")
+            parsed_entries.append((parts, key, _coerce_env_value(raw_value)))
+        parsed_entries.sort(key=lambda item: (len(item[0]), item[1]))
+
+        env_mapping: dict[str, Any] = {}
+        for parts, key, value in parsed_entries:
+            cursor: dict[str, Any] = env_mapping
+            for part in parts[:-1]:
+                existing = cursor.get(part)
+                if existing is None:
+                    nxt: dict[str, Any] = {}
+                    cursor[part] = nxt
+                    cursor = nxt
+                elif isinstance(existing, dict):
+                    cursor = existing
+                else:
+                    raise ValueError(f"conflicting policy environment variables for {key!r}")
+            leaf = parts[-1]
+            existing_leaf = cursor.get(leaf)
+            if isinstance(existing_leaf, dict) and isinstance(value, dict):
+                cursor[leaf] = _deep_merge(existing_leaf, value)
+            elif leaf in cursor and isinstance(existing_leaf, dict) != isinstance(value, dict):
+                raise ValueError(f"conflicting policy environment variables for {key!r}")
+            else:
+                cursor[leaf] = value
+
+        mapping: dict[str, Any] = (
+            _deep_merge(base, env_mapping) if base is not None else env_mapping
+        )
         self.load_from_mapping(mapping)
+        with self._lock:
+            return {name: self._compiled[name] for name in mapping}
 
     def describe(self, name: str | None = None) -> dict[str, Any]:
         """Return effective layer names and settings; do not include object reprs/secrets."""
@@ -450,6 +531,66 @@ class PolicyRegistry:
             return cast(F, sw)
 
         return decorate
+
+
+def _load_toml_module() -> Any:
+    """Import stdlib ``tomllib`` (3.11+) or fallback ``tomli`` (3.10)."""
+    if sys.version_info >= (3, 11):
+        import tomllib
+
+        return tomllib
+    try:
+        import tomli  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise RuntimeError(
+            "Loading TOML policies on Python 3.10 requires 'tomli' (pip install tomli)"
+        ) from exc
+    return tomli
+
+
+def _coerce_env_value(raw: str) -> Any:
+    """Coerce an environment variable string into bool, None, int, float, JSON, or str."""
+    stripped = raw.strip()
+    if not stripped:
+        return raw
+    lower = stripped.lower()
+    if lower == "true":
+        return True
+    if lower == "false":
+        return False
+    if lower in ("null", "none"):
+        return None
+    if stripped.startswith(("[", "{")):
+        return json.loads(stripped)
+    try:
+        return int(stripped)
+    except ValueError:
+        pass
+    try:
+        number = float(stripped)
+    except ValueError:
+        return raw
+    return number if math.isfinite(number) else raw
+
+
+def _deep_copy_mapping(mapping: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        key: _deep_copy_mapping(val) if isinstance(val, Mapping) else val
+        for key, val in mapping.items()
+    }
+
+
+def _deep_merge(base: Mapping[str, Any], overrides: Mapping[str, Any]) -> dict[str, Any]:
+    merged = _deep_copy_mapping(base)
+    for key, value in overrides.items():
+        existing = merged.get(key)
+        if isinstance(existing, Mapping) and isinstance(value, Mapping):
+            merged[key] = _deep_merge(existing, value)
+        elif isinstance(value, Mapping):
+            merged[key] = _deep_copy_mapping(value)
+        else:
+            merged[key] = value
+    return merged
 
 
 def _carry_state(old: Policy, new: Policy) -> None:
