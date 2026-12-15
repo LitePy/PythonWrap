@@ -11,11 +11,22 @@ from typing import Any
 
 import pytest
 
-from python_wrap.errors import BulkheadFull, CircuitOpenError, RateLimitExceeded
+from python_wrap.adaptive import AdaptiveLimiter
+from python_wrap.bulkhead import Bulkhead
+from python_wrap.deadline import remaining as deadline_remaining
+from python_wrap.errors import (
+    BulkheadFull,
+    CircuitOpenError,
+    RateLimitExceeded,
+    TimeoutExpired,
+)
 from python_wrap.idempotency import MemoryResultStore
+from python_wrap.lifecycle import ShutdownManager
 from python_wrap.web import (
     IdempotencyMiddleware,
+    ResilienceMiddleware,
     WsgiIdempotencyMiddleware,
+    WsgiResilienceMiddleware,
     django_response,
     fastapi_exception_handlers,
     flask_register_error_handlers,
@@ -477,3 +488,169 @@ def test_wsgi_duplicate_key_header_rejected() -> None:
     status, headers, body = wcall(WsgiIdempotencyMiddleware(inner), key="a, b")
     assert status == 400 and headers["content-type"] == "application/problem+json"
     assert "Duplicate" in json.loads(body)["title"] and inner.calls == 0
+
+
+# ------------------------------------------------------------------ resilience middleware
+
+_ERRORS: list[Any] = [
+    RateLimitExceeded("slow down", retry_after=3),
+    CircuitOpenError("open", retry_after=2),
+    BulkheadFull("full", name=None, max_concurrent=1),
+    TimeoutExpired("late", seconds=1),
+]
+
+
+async def _asgi(
+    app: Any, headers: list[tuple[bytes, bytes]] | None = None, scope_type: str = "http"
+) -> tuple[int, dict[str, str], bytes]:
+    sent: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    await app({"type": scope_type, "method": "GET", "headers": headers or []}, receive, send)
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    hdrs = {k.decode().lower(): v.decode() for k, v in start["headers"]}
+    return start["status"], hdrs, b"".join(m.get("body", b"") for m in sent[1:])
+
+
+def _wsgi(app: Any, headers: dict[str, str] | None = None) -> tuple[int, dict[str, str], bytes]:
+    out: dict[str, Any] = {}
+
+    def start_response(status: str, hdrs: list[tuple[str, str]], exc_info: Any = None) -> None:
+        out["status"], out["headers"] = int(status.split()[0]), {k.lower(): v for k, v in hdrs}
+
+    environ = {"REQUEST_METHOD": "GET", **{f"HTTP_{k}": v for k, v in (headers or {}).items()}}
+    body = b"".join(app(environ, start_response))
+    return out["status"], out["headers"], body
+
+
+async def _ok_asgi(scope: Any, receive: Any, send: Any) -> None:
+    left = deadline_remaining()
+    await send({"type": "http.response.start", "status": 200, "headers": []})
+    await send({"type": "http.response.body", "body": f"{left}".encode()})
+
+
+def _ok_wsgi(environ: Any, start_response: Any) -> list[bytes]:
+    start_response("200 OK", [])
+    return [f"{deadline_remaining()}".encode()]
+
+
+async def test_resilience_asgi_request_id_and_deadline() -> None:
+    app = ResilienceMiddleware(_ok_asgi, timeout=5, trust_deadline=True)
+    status, hdrs, body = await _asgi(
+        app, [(b"x-request-id", b"rid-1"), (b"x-request-deadline", b"999")]
+    )
+    assert (status, hdrs["x-request-id"]) == (200, "rid-1")
+    assert 0 < float(body) <= 5  # client deadline clamped to the budget
+    assert "x-request-id" not in (await _asgi(app))[1]
+
+
+def test_resilience_wsgi_request_id_and_deadline() -> None:
+    app = WsgiResilienceMiddleware(_ok_wsgi, timeout=5, trust_deadline=True)
+    status, hdrs, body = _wsgi(app, {"X_REQUEST_ID": "rid-2", "X_REQUEST_DEADLINE": "999"})
+    assert (status, hdrs["x-request-id"]) == (200, "rid-2")
+    assert 0 < float(body) <= 5
+    assert "x-request-id" not in _wsgi(app)[1]
+    quiet = WsgiResilienceMiddleware(_ok_wsgi, echo_request_id=False)
+    assert "x-request-id" not in _wsgi(quiet, {"X_REQUEST_ID": "r"})[1]
+
+
+async def test_resilience_asgi_drain_503() -> None:
+    mgr = ShutdownManager()
+    app = ResilienceMiddleware(_ok_asgi, drain=mgr)
+    assert (await _asgi(app))[0] == 200
+    mgr._state = "draining"
+    status, hdrs, _ = await _asgi(app)
+    assert (status, hdrs["retry-after"]) == (503, "5")
+    assert hdrs["content-type"] == "application/problem+json"
+
+
+def test_resilience_wsgi_drain_503() -> None:
+    mgr = ShutdownManager()
+    app = WsgiResilienceMiddleware(_ok_wsgi, drain=mgr)
+    assert _wsgi(app)[0] == 200
+    mgr._state = "draining"
+    status, hdrs, body = _wsgi(app)
+    assert (status, hdrs["retry-after"]) == (503, "5")
+    assert json.loads(body)["status"] == 503
+
+
+async def test_resilience_asgi_bulkhead_and_limiter_reject() -> None:
+    for gate in (Bulkhead(1, timeout=0), AdaptiveLimiter(initial=1, min_limit=1, max_limit=1)):
+
+        async def slow(scope: Any, receive: Any, send: Any, gate: Any = gate) -> None:
+            # While this request holds the only slot, a second one is shed.
+            inner = await _asgi(ResilienceMiddleware(_ok_asgi, bulkhead=gate, expose_errors=False))
+            assert inner[0] == 503
+            assert inner[1]["content-type"] == "application/problem+json"
+            await _ok_asgi(scope, receive, send)
+
+        assert (await _asgi(ResilienceMiddleware(slow, bulkhead=gate)))[0] == 200
+        assert (await _asgi(ResilienceMiddleware(_ok_asgi, bulkhead=gate)))[0] == 200  # released
+
+
+def test_resilience_wsgi_bulkhead_and_limiter_reject() -> None:
+    for gate in (Bulkhead(1, timeout=0), AdaptiveLimiter(initial=1, min_limit=1, max_limit=1)):
+
+        def slow(environ: Any, start_response: Any, gate: Any = gate) -> list[bytes]:
+            inner = _wsgi(WsgiResilienceMiddleware(_ok_wsgi, bulkhead=gate, expose_errors=False))
+            assert inner[0] == 503
+            return _ok_wsgi(environ, start_response)
+
+        assert _wsgi(WsgiResilienceMiddleware(slow, bulkhead=gate))[0] == 200
+        assert _wsgi(WsgiResilienceMiddleware(_ok_wsgi, bulkhead=gate))[0] == 200
+
+
+@pytest.mark.parametrize("exc", _ERRORS)
+async def test_resilience_asgi_translates_errors(exc: Exception) -> None:
+    async def boom(scope: Any, receive: Any, send: Any) -> None:
+        raise exc
+
+    status, hdrs, body = await _asgi(ResilienceMiddleware(boom))
+    assert status in (429, 503, 504)
+    assert hdrs["content-type"] == "application/problem+json"
+    assert "retry-after" in hdrs
+    assert json.loads(body)["status"] == status
+    with pytest.raises(type(exc)):
+        await _asgi(ResilienceMiddleware(boom, expose_errors=False))
+
+
+@pytest.mark.parametrize("exc", _ERRORS)
+def test_resilience_wsgi_translates_errors(exc: Exception) -> None:
+    def boom(environ: Any, start_response: Any) -> list[bytes]:
+        raise exc
+
+    status, hdrs, body = _wsgi(WsgiResilienceMiddleware(boom))
+    assert status in (429, 503, 504)
+    assert hdrs["content-type"] == "application/problem+json"
+    assert "retry-after" in hdrs
+    assert json.loads(body)["status"] == status
+    with pytest.raises(type(exc)):
+        _wsgi(WsgiResilienceMiddleware(boom, expose_errors=False))
+
+
+async def test_resilience_asgi_no_translation_after_response_started() -> None:
+    async def late(scope: Any, receive: Any, send: Any) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        raise _ERRORS[2]
+
+    with pytest.raises(BulkheadFull):
+        await _asgi(ResilienceMiddleware(late))
+
+
+async def test_resilience_asgi_lifespan_passthrough() -> None:
+    seen: list[str] = []
+
+    async def inner(scope: Any, receive: Any, send: Any) -> None:
+        seen.append(scope["type"])
+
+    mgr = ShutdownManager()
+    mgr._state = "draining"
+    app = ResilienceMiddleware(inner, drain=mgr)
+    await app({"type": "lifespan"}, None, None)
+    await app({"type": "websocket"}, None, None)
+    assert seen == ["lifespan", "websocket"]
