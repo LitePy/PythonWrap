@@ -26,8 +26,11 @@ if TYPE_CHECKING:
     )
     from .aio import (
         RaceFailed,
+        SettledItem,
+        SettledResult,
         amap_iter,
         gather_limit,
+        gather_settled,
         map_async,
         race,
         run_sync,
@@ -270,6 +273,10 @@ if TYPE_CHECKING:
     from .stores import (
         RedisStore,
     )
+    from .streaming import (
+        iter_timeout,
+        retry_iter,
+    )
     from .switches import (
         EnvSource,
         FeatureDisabled,
@@ -305,8 +312,11 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "per_key": ("adaptive", "per_key"),
     # aio
     "RaceFailed": ("aio", "RaceFailed"),
+    "SettledItem": ("aio", "SettledItem"),
+    "SettledResult": ("aio", "SettledResult"),
     "amap_iter": ("aio", "amap_iter"),
     "gather_limit": ("aio", "gather_limit"),
+    "gather_settled": ("aio", "gather_settled"),
     "map_async": ("aio", "map_async"),
     "race": ("aio", "race"),
     "run_sync": ("aio", "run_sync"),
@@ -512,6 +522,9 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "transactional": ("state", "transactional"),
     # stores
     "RedisStore": ("stores", "RedisStore"),
+    # streaming
+    "iter_timeout": ("streaming", "iter_timeout"),
+    "retry_iter": ("streaming", "retry_iter"),
     # switches
     "EnvSource": ("switches", "EnvSource"),
     "FeatureDisabled": ("switches", "FeatureDisabled"),
@@ -615,6 +628,8 @@ __all__ = [
     "RetryStats",
     "Retrying",
     "SQLiteBreakerState",
+    "SettledItem",
+    "SettledResult",
     "ShutdownError",
     "ShutdownManager",
     "ShutdownReport",
@@ -663,6 +678,7 @@ __all__ = [
     "expiring",
     "fallback",
     "gather_limit",
+    "gather_settled",
     "get_config",
     "health",
     "hedge",
@@ -672,6 +688,7 @@ __all__ = [
     "invalidate",
     "invalidate_tags",
     "is_sensitive",
+    "iter_timeout",
     "limit_concurrency",
     "limiter_of",
     "listening",
@@ -702,6 +719,7 @@ __all__ = [
     "resilient",
     "retry",
     "retry_after_header",
+    "retry_iter",
     "retry_on_exception",
     "retry_stats",
     "retrying",
