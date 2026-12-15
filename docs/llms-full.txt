@@ -4499,7 +4499,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Postpone running until ``wait`` seconds have passed since the last call.
 - `python_wrap.deprecate`: `deprecate(message: str | Callable[..., Any] | None = None, *, since: str | None = None, removed_in: str | None = None, alternative: str | None = None, category: type[Warning] = DeprecationWarning) -> Any`
   Mark a function, method, or class as deprecated.
-- `python_wrap.disabled`: `disabled() -> contextlib.AbstractContextManager[None]`
+- `python_wrap.disabled`: `disabled() -> AbstractContextManager[None]`
   Temporarily bypass caches, retry attempts and rate limits; see testing.disabled.
 - `python_wrap.enforce_types`: `enforce_types(func: Callable[..., Any] | None = None, /, *, check_return: bool = True, strict: bool = False) -> Any`
   Check arguments and the return value against the function's own annotations.
@@ -4859,7 +4859,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   A problem `doctor` found.
 - `python_wrap.doctor.Layer`: `Layer(role: str, settings: Mapping[str, Any] = <factory>)`
   One decorator in a stack, outermost first.
-- `python_wrap.doctor.Report`: `Report(target: str, layers: tuple[Layer, ...], findings: tuple[Finding, ...])`
+- `python_wrap.doctor.Report`: `Report(target: str, layers: tuple[Layer, ...], findings: tuple[Finding, ...], location: tuple[str, int] | None = None)`
   The layers of a stack and the findings about it.
 - `python_wrap.doctor.doctor`: `doctor(func: Callable[..., Any], *, idempotent: bool = True, multiprocess: bool = False) -> Report`
   Walk a decorated function's ``__wrapped__`` chain and lint the layers found.
@@ -4867,6 +4867,8 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Describe a `Policy` (or a decorated function) and lint its configuration.
 - `python_wrap.doctor.main`: `main(argv: Sequence[str] | None = None) -> int`
   ``python -m python_wrap doctor TARGET...``: print reports; exit 1 on any error.
+- `python_wrap.doctor.reports_to_sarif`: `reports_to_sarif(reports: Sequence[Report]) -> dict[str, Any]`
+  Convert one or more `Report` objects into a SARIF 2.1.0 log dictionary.
 - `python_wrap.errors`
   Exceptions raised by python-wrap.
 - `python_wrap.events`
