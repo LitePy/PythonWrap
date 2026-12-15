@@ -22,8 +22,8 @@ from typing import (
 )
 
 from python_wrap import _core, _fork
-from python_wrap import deadline as _deadline
 from python_wrap._core import F, P, R
+from python_wrap.deadline import remaining as _deadline_remaining
 from python_wrap.errors import TimeoutExpired
 
 T = TypeVar("T")
@@ -238,20 +238,24 @@ class _Alarm:
         handler.__python_wrap_alarm__ = True  # type: ignore[attr-defined]
         signal.signal(signal.SIGALRM, handler)
         previous_delay, self._previous_interval = signal.setitimer(signal.ITIMER_REAL, self.seconds)
+        self._previous_delay = previous_delay
         self._token_reset = _current_token.set(self.token)
         foreign = _foreign_alarm(previous_handler, previous_delay)
         if foreign is not None:
-            warnings.warn(
-                f"timeout({self.seconds:g}s) for {self.label} takes over SIGALRM but {foreign}; "
-                "signal timers are process-wide, so the other alarm may be delayed or "
-                "misrouted while this runs (use_signals=False avoids signals)",
-                SignalTimerConflictWarning,
-                stacklevel=3,
-            )
+            try:
+                warnings.warn(
+                    f"timeout({self.seconds:g}s) for {self.label} takes over SIGALRM but "
+                    f"{foreign}; signal timers are process-wide, so the other alarm may be "
+                    "delayed or misrouted while this runs (use_signals=False avoids signals)",
+                    SignalTimerConflictWarning,
+                    stacklevel=3,
+                )
+            except BaseException:  # e.g. the warning is an error: __exit__ will not run
+                self.__exit__(None, None, None)
+                raise
         if previous_delay and previous_delay < self.seconds:
             # An enclosing timer is due first: keep its deadline.
             signal.setitimer(signal.ITIMER_REAL, previous_delay)
-        self._previous_delay = previous_delay
 
     def __exit__(
         self,
@@ -277,6 +281,10 @@ class _Alarm:
 
 _WORKER_IDLE_SECONDS = 5.0  # an idle worker exits after this long (real time)
 _MAX_IDLE_WORKERS = 8  # idle workers kept for reuse; extra ones exit when done
+# Timed-out calls whose thread is still stuck in the call. A hung call cannot be killed, so
+# past this many new thread timeouts are refused instead of spawning threads without bound.
+_MAX_ABANDONED_WORKERS = 64
+_ABANDONED_WARN_AT = _MAX_ABANDONED_WORKERS // 2
 
 
 class _Job:
@@ -286,6 +294,7 @@ class _Job:
         "abandoned",
         "args",
         "context",
+        "counted",
         "done",
         "error",
         "finished",
@@ -304,6 +313,7 @@ class _Job:
         self.result: Any = None
         self.error: BaseException | None = None
         self.abandoned = False  # the caller timed out and stopped waiting
+        self.counted = False  # abandoned while still running (counts toward the cap)
         self.finished = 0.0  # `time.monotonic()` when the call returned (real time)
 
     def run(self) -> None:
@@ -328,9 +338,15 @@ class _WorkerPool:
         self.lock = _fork.ForkSafeLock()
         self.idle: list[queue.SimpleQueue[_Job]] = []  # inboxes of idle workers (LIFO)
         self.count = 0
+        self.stuck = 0  # abandoned workers still inside their timed-out call
 
     def submit(self, job: _Job) -> None:
         with self.lock:
+            if not self.idle and self.stuck >= _MAX_ABANDONED_WORKERS:
+                raise RuntimeError(
+                    f"{self.stuck} timed-out calls are still running in worker threads; "
+                    "refusing to start another (the calls are hung; use_signals=True or fix them)"
+                )
             inbox = self.idle.pop() if self.idle else None
             if inbox is None:
                 self.count += 1
@@ -356,6 +372,8 @@ class _WorkerPool:
                 continue  # claimed just as we gave up waiting: the job is on its way
             job.run()
             with self.lock:
+                if job.counted:
+                    self.stuck -= 1
                 if job.abandoned or len(self.idle) >= _MAX_IDLE_WORKERS:
                     return
                 self.idle.append(inbox)
@@ -364,11 +382,25 @@ class _WorkerPool:
     def abandon(self, job: _Job) -> None:
         with self.lock:
             job.abandoned = True
+            if job.finished == 0.0:  # still inside the call: its thread is stuck
+                job.counted = True
+                self.stuck += 1
+                stuck = self.stuck
+            else:
+                return
+        if stuck == _ABANDONED_WARN_AT:
+            warnings.warn(
+                f"{stuck} timed-out calls are still running in worker threads "
+                f"(limit {_MAX_ABANDONED_WORKERS}); further thread timeouts will be refused",
+                RuntimeWarning,
+                stacklevel=4,
+            )
 
     def reset(self) -> None:
         """After `os.fork`: the parent's workers do not exist in the child."""
         self.lock = _fork.ForkSafeLock()
         self.idle = []
+        self.stuck = 0
 
 
 _workers = _WorkerPool()
@@ -628,7 +660,7 @@ class Timeout:
 
     def _limit(self, label: str) -> float:
         """The limit for a call starting now: ``seconds`` clamped to the deadline."""
-        left = _deadline.remaining()
+        left = _deadline_remaining()
         if left is None or left >= self.seconds:
             return self.seconds
         if left <= 0:
