@@ -151,9 +151,7 @@ def test_budget_headers_per_key_per_run_and_custom_remaining() -> None:
         tokens = 100
         usd = 2.0
 
-        def remaining(
-            self, *, key: str | None = None, run: str | None = None
-        ) -> SimpleNamespace:
+        def remaining(self, *, key: str | None = None, run: str | None = None) -> SimpleNamespace:
             assert key == "k1" and run == "r1"
             return SimpleNamespace(tokens=-5, usd=1.25)
 

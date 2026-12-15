@@ -4415,6 +4415,10 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Iterable of `Attempt` objects returned by `retrying`.
 - `python_wrap.SQLiteBreakerState`: `SQLiteBreakerState(path: str | os.PathLike[str], *, busy_timeout: float = 5.0)`
   Breaker state in a local SQLite file, shared by every process that opens it.
+- `python_wrap.SettledItem`: `SettledItem(index: int, value: T | None = None, error: BaseException | None = None)`
+  Outcome of one awaitable: ``value`` on success, ``error`` on failure.
+- `python_wrap.SettledResult`: `SettledResult(items: tuple[SettledItem[T], ...])`
+  All outcomes of `gather_settled`, in input order.
 - `python_wrap.ShutdownError`: `ShutdownError(message: str, *, report: ShutdownReport)`
   `drain(strict=True)` finished with at least one failed or timed-out item.
 - `python_wrap.ShutdownManager`: `ShutdownManager()`
@@ -4511,6 +4515,8 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Return a default value (or a handler's result) when the function raises.
 - `python_wrap.gather_limit`: `gather_limit(*aws: Awaitable[Any], limit: int, return_exceptions: bool = False) -> list[Any]`
   Like `asyncio.gather`, but at most `limit` awaitables run at the same time.
+- `python_wrap.gather_settled`: `gather_settled(*awaitables: Awaitable[T], limit: int | None = None, timeout: float | None = None) -> SettledResult[T]`
+  Run awaitables concurrently and return every outcome, never failing early.
 - `python_wrap.get_config`: `get_config() -> dict[str, Any]`
   Return a copy of the current configuration.
 - `python_wrap.health`
@@ -4529,6 +4535,8 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Make every cached entry written with one of these tags miss on its next read.
 - `python_wrap.is_sensitive`: `is_sensitive(name: object, fragments: Iterable[str] | None = None, *, match: str = 'segment') -> bool`
   Return True when ``name`` looks like it holds a secret.
+- `python_wrap.iter_timeout`: `iter_timeout(source: Any = None, /, *, first_item: float | None = None, item_gap: float | None = None, total: float | None = None) -> Any`
+  Raise `TimeoutExpired` when a stream is too slow, and close it cleanly.
 - `python_wrap.limit_concurrency`: `limit_concurrency(n: int, /) -> Callable[[Callable[P, R]], Limited[P, R]]`
   Let at most `n` calls of the decorated function run at once; the rest wait.
 - `python_wrap.limiter_of`: `limiter_of(func: Callable[..., Any], /, instance: object = None) -> RateLimiter | None`
@@ -4589,6 +4597,8 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Retry a function when it raises (or returns a bad value), with optional backoff.
 - `python_wrap.retry_after_header`: `retry_after_header(value: Any, *, json_key: str | None = None) -> float | None`
   Extract a server-requested wait for `delay_from=`, from an error **or a result**.
+- `python_wrap.retry_iter`: `retry_iter(func: Callable[..., Any] | None = None, /, *, max_attempts: int = 3, delay: float = 0.5, backoff: float = 2.0, max_delay: float | None = 30.0, jitter: float | str = 'equal', on: ExceptionTypes = Exception, retry_if: Callable[[BaseException], bool] | None = None, before_first_only: bool = True) -> Any`
+  Restart a (async) generator function when it fails.
 - `python_wrap.retry_on_exception`: `retry_on_exception(*exceptions: type[BaseException], max_attempts: int | None = 3, delay: float = 0.0, backoff: float = 1.0, max_delay: float | None = None, jitter: float | str = 0.0, retry_if: Callable[[BaseException], bool] | None = None, on_retry: Callable[[RetryState], None] | None = None, logger: LoggerLike = None) -> Callable[[F], F]`
   Deprecated alias for ``retry(on=exceptions or Exception, ...)``.
 - `python_wrap.retry_stats`: `retry_stats(func: Callable[..., Any]) -> RetryStats | None`
@@ -5259,6 +5269,8 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Turn a configured codec into a ``(dumps, loads)`` pair.
 - `python_wrap.stores.signed_pickle_codec`: `signed_pickle_codec(secret: bytes) -> tuple[Callable[[Any], bytes], Callable[[bytes], Any]]`
   Authenticate pickle bytes before loading them; keep the signing key private.
+- `python_wrap.streaming`
+  Resilience for generators and streams.
 - `python_wrap.switches`
   Dynamic kill switches, with explicit sources and bounded local read caching.
 - `python_wrap.testing`
@@ -5305,8 +5317,12 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Server-side web helpers: Idempotency-Key middleware and rate-limit responses.
 - `python_wrap.web.IdempotencyMiddleware`: `IdempotencyMiddleware(app: Any, *, store: Any = None, backend: Any = None, ttl: float | str = '1d', lease_ttl: float | str = 60, methods: Iterable[str] = ('POST', 'PATCH'), header: str = 'Idempotency-Key', required: bool = False, scope: Callable[[Any], str] | None = None, max_body: int = 1000000)`
   Pure ASGI middleware giving unsafe HTTP methods Idempotency-Key semantics.
+- `python_wrap.web.ResilienceMiddleware`: `ResilienceMiddleware(app: Any, *, bulkhead: Any = None, drain: bool | Any = False, timeout: float | None = None, trust_deadline: bool = False, echo_request_id: bool = True, expose_errors: bool = True)`
+  ASGI middleware: request context, deadline, load shedding, drain and error mapping.
 - `python_wrap.web.WsgiIdempotencyMiddleware`: `WsgiIdempotencyMiddleware(app: Any, *, store: Any = None, backend: Any = None, ttl: float | str = '1d', lease_ttl: float | str = 60, methods: Iterable[str] = ('POST', 'PATCH'), header: str = 'Idempotency-Key', required: bool = False, scope: Callable[[Any], str] | None = None, max_body: int = 1000000)`
   WSGI counterpart of `IdempotencyMiddleware` with identical semantics.
+- `python_wrap.web.WsgiResilienceMiddleware`: `WsgiResilienceMiddleware(app: Any, *, bulkhead: Any = None, drain: bool | Any = False, timeout: float | None = None, trust_deadline: bool = False, echo_request_id: bool = True, expose_errors: bool = True)`
+  WSGI counterpart of `ResilienceMiddleware` with the same options and semantics.
 - `python_wrap.web.django_response`: `django_response(exc: BaseException) -> Any`
   Build a Django ``HttpResponse`` for a handled exception (lazy ``django.http``).
 - `python_wrap.web.fastapi_exception_handlers`: `fastapi_exception_handlers() -> dict[type[BaseException], Callable[..., Any]]`

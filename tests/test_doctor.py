@@ -645,9 +645,7 @@ def test_cli_doctor_format_sarif(capsys, monkeypatch):
     assert clean["runs"][0]["tool"]["driver"]["name"] == "python-wrap"
     assert clean["runs"][0]["results"] == []
 
-    assert (
-        cli(["doctor", "--format", "sarif", "pw_doctor_sarif:bad", "pw_doctor_sarif:flaky"]) == 1
-    )
+    assert cli(["doctor", "--format", "sarif", "pw_doctor_sarif:bad", "pw_doctor_sarif:flaky"]) == 1
     sarif = json.loads(capsys.readouterr().out)
     run = sarif["runs"][0]
     results = run["results"]
@@ -655,8 +653,6 @@ def test_cli_doctor_format_sarif(capsys, monkeypatch):
     flaky_results = [r for r in results if "flaky" in r["message"]["text"]]
     assert flaky_results
     assert all(r["level"] in {"error", "warning", "note"} for r in results)
-    assert (
-        flaky_results[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"].endswith(
-            "test_doctor.py"
-        )
+    assert flaky_results[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"].endswith(
+        "test_doctor.py"
     )
