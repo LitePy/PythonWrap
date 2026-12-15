@@ -1,0 +1,21 @@
+- id: python-wrap-doctor
+  name: python-wrap doctor
+  description: >-
+    Inspect python-wrap resilience stacks and flag risky combinations. Pass your
+    module:attribute targets (and optional flags such as --strict or
+    --multiprocess) via args in .pre-commit-config.yaml.
+  entry: python -m python_wrap doctor
+  language: python
+  types: [python]
+  pass_filenames: false
+
+- id: python-wrap-doctor-sarif
+  name: python-wrap doctor (SARIF)
+  description: >-
+    Run python-wrap doctor and emit SARIF 2.1.0 JSON for CI and GitHub Code
+    Scanning pipelines. Pass your module:attribute targets via args in
+    .pre-commit-config.yaml.
+  entry: python -m python_wrap doctor --format sarif
+  language: python
+  types: [python]
+  pass_filenames: false
