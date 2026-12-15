@@ -407,3 +407,73 @@ def test_django_response_with_fake(monkeypatch: pytest.MonkeyPatch) -> None:
     resp = django_response(RateLimitExceeded("x", retry_after=7))
     assert resp.status_code == 429 and resp.content_type == "application/problem+json"
     assert resp.headers == {"Retry-After": "7"}
+
+
+# ------------------------------------------------------------------ async, renewal, duplicates
+
+
+class AsyncStore:
+    def __init__(self) -> None:
+        self.data: dict[str, Any] = {}
+
+    async def get(self, key: str) -> Any:
+        return self.data.get(key)
+
+    async def set(self, key: str, value: Any, ttl: float) -> None:
+        self.data[key] = value
+
+
+class AsyncLease:
+    def __init__(self, renew_ok: bool = True) -> None:
+        self.held: set[str] = set()
+        self.renewals, self.renew_ok = 0, renew_ok
+
+    async def acquire(self, key: str, token: str, ttl: float) -> bool:
+        if key in self.held:
+            return False
+        self.held.add(key)
+        return True
+
+    async def renew(self, key: str, token: str, ttl: float) -> bool:
+        self.renewals += 1
+        return self.renew_ok
+
+    async def release(self, key: str, token: str) -> bool:
+        self.held.discard(key)
+        return True
+
+
+async def test_asgi_native_async_store_and_lease() -> None:
+    store, lease, inner = AsyncStore(), AsyncLease(), Recorder()
+    app = IdempotencyMiddleware(inner, store=store, backend=lease)
+    await call(app)
+    assert (await call(app))[1]["idempotent-replayed"] == "true"
+    assert inner.calls == 1 and len(store.data) == 1 and not lease.held
+
+
+async def test_asgi_lease_renewed_and_lost_lease_skips_store() -> None:
+    for ok in (True, False):
+        store, lease = AsyncStore(), AsyncLease(renew_ok=ok)
+        gate = asyncio.Event()
+        app = IdempotencyMiddleware(Recorder(gate=gate), store=store, backend=lease, lease_ttl=0.03)
+        task = asyncio.create_task(call(app))
+        await asyncio.sleep(0.15)
+        gate.set()
+        assert (await task)[0] == 201
+        assert lease.renewals >= 1 and not lease.held
+        assert bool(store.data) is ok
+
+
+async def test_asgi_duplicate_key_header_rejected() -> None:
+    inner = Recorder()
+    app = IdempotencyMiddleware(inner)
+    status, headers, body = await call(app, extra=[(b"idempotency-key", b"other")])
+    assert status == 400 and headers["content-type"] == "application/problem+json"
+    assert "Duplicate" in json.loads(body)["title"] and inner.calls == 0
+
+
+def test_wsgi_duplicate_key_header_rejected() -> None:
+    inner = WsgiApp()
+    status, headers, body = wcall(WsgiIdempotencyMiddleware(inner), key="a, b")
+    assert status == 400 and headers["content-type"] == "application/problem+json"
+    assert "Duplicate" in json.loads(body)["title"] and inner.calls == 0

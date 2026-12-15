@@ -23,6 +23,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
+from python_wrap import _core
 from python_wrap._runtime import seconds
 from python_wrap.coordination import LocalLease
 from python_wrap.errors import BulkheadFull, CircuitOpenError, RateLimitExceeded
@@ -155,6 +156,14 @@ class _Core:
         digest.update(body)
         return digest.hexdigest()
 
+    @staticmethod
+    def duplicate() -> tuple[int, list[tuple[str, str]], bytes]:
+        return _problem(
+            400,
+            "Duplicate Idempotency-Key header",
+            "send exactly one Idempotency-Key header",
+        )
+
     def check_key(self, key: str | None) -> tuple[int, list[tuple[str, str]], bytes] | None:
         if key is None:
             if self.required:
@@ -172,7 +181,12 @@ class _Core:
         self, skey: str, fp: str
     ) -> tuple[int, list[tuple[str, str]], bytes] | dict[str, Any] | None:
         """Return a stored record to replay, a 422 problem, or None when unseen."""
-        found = self.store.get(skey)
+        return self.judge(self.store.get(skey), fp)
+
+    @staticmethod
+    def judge(
+        found: Any, fp: str
+    ) -> tuple[int, list[tuple[str, str]], bytes] | dict[str, Any] | None:
         if found is None:
             return None
         if found.get("fp") != fp:
@@ -308,6 +322,9 @@ class IdempotencyMiddleware:
         length: int | None = None
         for name, value in raw_headers:
             if name.lower() == self._header:
+                if key is not None:
+                    await self._respond(send, core.duplicate())
+                    return
                 key = value.decode("latin-1")
             elif name.lower() == b"content-length":
                 try:
@@ -344,20 +361,47 @@ class IdempotencyMiddleware:
         fp = core.fingerprint(body, query)
         skey = core.storage_key(scope, method, str(scope.get("path", "")), key)
 
-        async def run(fn: Callable[..., Any], *args: Any) -> Any:
+        async def op(target: Any, native: str, name: str, *args: Any) -> Any:
+            # Await native async backends directly; sync ones run in a worker thread.
+            fn = getattr(target, native, None)
+            if fn is not None and (
+                not hasattr(target, "engine") or hasattr(target.engine, "sync_engine")
+            ):
+                return await fn(*args)
+            fn = getattr(target, name)
+            if _core.is_async(fn):
+                return await fn(*args)
             return await asyncio.to_thread(fn, *args)
 
-        seen = await run(core.lookup, skey, fp)
+        async def lookup() -> Any:
+            return core.judge(await op(core.store, "aget", "get", skey), fp)
+
+        seen = await lookup()
         if seen is not None:
             parts = seen if isinstance(seen, tuple) else core.replay_parts(seen)
             await self._respond(send, parts)
             return
         token = uuid.uuid4().hex
-        if not await run(core.backend.acquire, skey, token, core.lease_ttl):
+        if not await op(core.backend, "aacquire", "acquire", skey, token, core.lease_ttl):
             await self._respond(send, core.conflict())
             return
+        lost = False
+        renewer: asyncio.Task[None] | None = None
+
+        async def renew_loop() -> None:
+            nonlocal lost
+            while True:
+                await asyncio.sleep(core.lease_ttl / 3)
+                try:
+                    ok = await op(core.backend, "arenew", "renew", skey, token, core.lease_ttl)
+                except Exception:
+                    ok = False
+                if not ok:
+                    lost = True
+                    return
+
         try:
-            seen = await run(core.lookup, skey, fp)
+            seen = await lookup()
             if seen is not None:
                 parts = seen if isinstance(seen, tuple) else core.replay_parts(seen)
                 await self._respond(send, parts)
@@ -391,12 +435,19 @@ class IdempotencyMiddleware:
                         captured.append(part)
                 await send(message)
 
-            await self.app(scope, replay_receive, capture_send)
-            if status and core.should_store(status, captured_size):
+            if hasattr(core.backend, "arenew") or hasattr(core.backend, "renew"):
+                renewer = asyncio.create_task(renew_loop())
+            try:
+                await self.app(scope, replay_receive, capture_send)
+            finally:
+                if renewer is not None:
+                    renewer.cancel()
+                    await asyncio.gather(renewer, return_exceptions=True)
+            if status and not lost and core.should_store(status, captured_size):
                 value = core.record(fp, status, headers, b"".join(captured))
-                await run(core.save, skey, value)
+                await op(core.store, "aset", "set", skey, value, core.ttl)
         finally:
-            await asyncio.shield(run(core.backend.release, skey, token))
+            await asyncio.shield(op(core.backend, "arelease", "release", skey, token))
 
 
 # --------------------------------------------------------------------------- WSGI
@@ -518,6 +569,9 @@ class WsgiIdempotencyMiddleware:
             return self.app(environ, start_response)  # type: ignore[no-any-return]
         key = environ.get(self._environ_key)
         key = None if key is None else str(key)
+        # Servers join repeated headers with commas, so a comma means duplicates.
+        if key is not None and "," in key:
+            return self._respond(start_response, core.duplicate())
         problem = core.check_key(key)
         if problem is not None:
             return self._respond(start_response, problem)
