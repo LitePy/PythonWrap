@@ -10,6 +10,8 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 ## [Unreleased]
 
+## [0.6.0b2] - 2026-12-15
+
 ### Added
 
 - Top-level `python_wrap` imports now load lazily via PEP 562 `__getattr__`, reducing cold startup time.
