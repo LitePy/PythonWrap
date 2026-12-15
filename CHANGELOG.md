@@ -10,6 +10,19 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 ## [Unreleased]
 
+### Added
+
+- Top-level `python_wrap` imports now load lazily via PEP 562 `__getattr__`, reducing cold startup time.
+- `python -m python_wrap doctor` supports `--format json` and `--format sarif` for CI integration.
+- ASGI and WSGI `IdempotencyMiddleware` now support native async stores and leases, background lease renewal for long-running handlers, and reject duplicate `Idempotency-Key` headers.
+
+### Fixed
+
+- `_Alarm.__enter__` no longer leaks `SIGALRM` handlers or `CancelToken` state when `SignalTimerConflictWarning` is turned into an error.
+- Sync thread-fallback `timeout` now uses a bounded worker pool to prevent unbounded thread growth under timed-out calls.
+- `retry` and `HttpRetryPolicy` strictly reject `NaN`, `inf`, and `bool` timing/attempt parameters.
+- `RetryStats.last_exception` no longer retains exception tracebacks and local stack frames across calls.
+
 ## [0.6.0b1] - 2026-12-04
 
 This beta consolidates the feature work, fixes, default changes and API removals

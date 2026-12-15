@@ -48,109 +48,6 @@ uv add python-wrap
 
 Python 3.10 or newer.
 
-## Coming in the next release
-
-Unreleased on `main`; see the [CHANGELOG](https://github.com/LitePy/PythonWrap/blob/main/CHANGELOG.md#unreleased).
-
-| Need | API |
-| --- | --- |
-| Sensible numbers without guessing | `presets.http_client()`, `presets.db_call()`, `presets.third_party_api()` |
-| Catch unsafe stacks before production | `Policy.explain()`, `python -m python_wrap doctor` (unbounded or non-idempotent retries, missing timeouts/budgets, misordering) |
-| HTTP clients | `python_wrap.http`: method-safe retrying transports for httpx, a `requests` adapter, `http_retry` for aiohttp; `HttpPolicy(propagate=True)` carries request ids and deadlines |
-| Database errors worth retrying | `db_transient`, `postgres_transient`, `mysql_transient`, `sqlserver_transient` |
-| Async caches that never block the loop | `amemoize` with `AsyncRedisStore` (`redis.asyncio`) |
-| Metrics and dashboards | `PrometheusExporter`, `StatsDExporter`, live `Dashboard`, Grafana sample, `health.summary()` endpoints |
-| Safe POST retries end to end | `IdempotencyMiddleware` (ASGI/WSGI), RateLimit headers and problem+json helpers |
-| Multi-process and Celery deployments | `SQLiteBreakerState`, `celery.shared_breaker`, `celery.retry_task` |
-| Overload and shutdown | `AdaptiveLimiter`, `per_key`, graceful `shutdown.drain()` |
-| Postmortems and testing | `attempt_history(exc)`, Sentry breadcrumbs, `python_wrap.chaos` fault injection, breaker alerts to Slack/Teams |
-| Coming from tenacity/backoff | `python -m python_wrap migrate` codemod and migration guides |
-
-The [stable core](https://pythonwrap.readthedocs.io/en/latest/project/stability/) (retry,
-circuit breaker, timeout, policies, presets) is now frozen ahead of 1.0.
-
-## What is stable in 0.4
-
-The stable core is frozen: retry, circuit breaker, timeout and deadline, policies, presets,
-errors and events. It does not change incompatibly before 1.0.
-
-For shared HTTP policies, `HttpPolicy(shared=redis, per_host=True)` shares
-429 pauses across processes. Pass `limiter={"calls": 50, "period": 1}` and
-`bulkhead={"max_concurrent": 8}` to share those per-host guards as well.
-See [HTTP clients](https://pythonwrap.readthedocs.io/en/latest/features/resilience/http-clients/).
-
-Provisional modules may change in a minor release. They are `shared`, `coordination`,
-`quotas`, `stores`, `http` and `celery` (target 0.5.0), and `async_cache`, `web`,
-`exporters` and `observability` (target 0.6.0). The newer integrations (dashboard, chaos,
-migrate and distributed backends) are provisional too. The full policy, graduation
-criteria and status table are in
-[`docs/project/stability.md`](https://github.com/LitePy/PythonWrap/blob/main/docs/project/stability.md).
-
-## New in 0.4 (beta)
-
-| Need | API |
-| --- | --- |
-| Stop sync work cooperatively when `timeout` fires | `checkpoint()`, `cancel_requested()`, `CancelToken` |
-| State per instance or per key on methods | `throttle`/`debounce`/`rate_limit` with `key=`, `per_instance=` |
-| One computation per cache miss across threads | `memoize(..., singleflight=True)` |
-| Catch risky stacks before production | `doctor` checks PW009 to PW012, `doctor --multiprocess` |
-| Redis windows from async code | `AsyncRedisWindow`, `ThreadedStore` |
-| Buffered writes that survive a crash | `buffered(..., journal=SQLiteJournal(...))`, `replay()` |
-| Reject annotations that cannot be checked | `enforce_types(strict=True)`, TypedDict and Protocol checks |
-
-### Built for AI agents and LLM apps
-
-| Need | API |
-| --- | --- |
-| Retry LLM calls the right way (429/529, Retry-After, never 4xx) | `llm_retry`, `presets.llm_client()` |
-| Cap tokens and dollars per call, user or run | `Budget`, `@budget`, `token_rate_limit` |
-| Fall back across models, cache answers, time out streams | `fallback_models`, `llm_cache`, `stream_timeout` |
-| Make agent tools safe to retry and replay | `@tool`, `ToolPolicy`, approval hook, dry-run |
-| Stop runaway loops | `agent_run(max_steps=, max_seconds=, max_repeats=)` |
-| Trace, redact and replay LLM and tool calls | `traced_llm`, `traced_tool`, `Redactor`, `AuditTape`, `replay` |
-| Test agents in milliseconds | `fake_llm`, `chaos.llm` faults, `fake_clock` |
-| Let coding agents use python-wrap correctly | `llms.txt`, `python -m python_wrap api / recipe / guide / mcp` |
-
-### Works with the SDKs you already use
-
-| SDK | What python-wrap adds |
-| --- | --- |
-| OpenAI and Anthropic Python SDKs | `guard_openai`, `guard_anthropic`: coordinated retries (`no_sdk_retries`), budgets, header-seeded rate limits, `resume_safe` streams, `CacheGuard` |
-| OpenAI Agents SDK | `AgentsGuard`: tool timeouts, idempotency, approval, loop detection that also covers sub-agents |
-| pydantic-ai | `PythonWrapCapability`, `guard_tool`: idempotent tools, a usage bridge into `Budget`, audit hooks |
-| Any agent or MCP host | `EffectLedger` (no double-fired side effects after a crash), `mcp_guard`, `validated()` repair cap, `Cassette` record/replay, `SharedTokenWindow` across workers |
-
-Adapters read the SDKs by shape and are optional; install extras such as
-`pip install --pre "python-wrap[openai]"` only to run the contract tests. Runnable projects
-live in `examples/projects/` and `examples/sdk_adapters/`.
-
-No provider SDK is imported: responses and errors are read by duck typing, so it works with
-any client. See [AI and agents](https://pythonwrap.readthedocs.io/en/latest/features/ai/llm-calls/)
-and the `examples/` folder.
-
-Install the beta with `pip install --pre python-wrap`. See the
-[changelog](https://pythonwrap.readthedocs.io/en/latest/project/changelog/) for details.
-
-## New in 0.3
-
-The toolkit now includes production integration helpers alongside the existing decorators:
-
-| Need | API |
-| --- | --- |
-| Context on app logs and request/task lifecycle | `ContextFilter`, `bind`, `unbind`; optional Flask/FastAPI/Django/Celery adapters |
-| Shared result caching and credential refresh | `RedisStore`, `expiring` |
-| One configuration per dependency | `policies.register(...)`, `@resilient("name")`, composable error predicates |
-| Coordinate workers and duplicate deliveries | `single_instance`, owner-checked leases, `idempotent` |
-| Shared capacity and budgets | `RedisWindow`, `Quota`, `RedisBreakerState`, `Bulkhead(backend=...)` |
-| Background writes and resumable input processing | `buffered`, `process_batches`, `aprocess_batches` |
-| Operate integrations safely | Dynamic `switch`, `timed`, explicit health registry and optional OpenTelemetry adapter |
-
-The package still has **no runtime dependencies**. Optional adapters use your application's
-existing Redis client, SQLAlchemy engine, framework or OpenTelemetry providers. Distributed
-leases and stored results do not promise exactly-once external side effects after a crash
-or lease expiry. Read the [0.3 migration guide](https://pythonwrap.readthedocs.io/en/latest/project/migration-0.3/)
-for redaction matching changes, unknown cache counts and worker lifecycle.
-
 ## 30-second tour
 
 ```python
@@ -217,47 +114,52 @@ print(f"{time.monotonic() - start:.2f}s")
 
 ## What is in the box
 
-Everything below is importable from `python_wrap` unless a module is shown. [Choose a decorator](https://pythonwrap.readthedocs.io/en/latest/get-started/choosing/) is the quick way in.
+The toolkit is organized into three tiers — start with the zero-dependency core, opt into distributed/web integrations as needed, or guard LLM and agent workflows. [Choose a decorator](https://pythonwrap.readthedocs.io/en/latest/get-started/choosing/) is the quick way in.
 
-| Area | Name | What it does |
-|---|---|---|
-| **Resilience** | `retry` | Backoff, jitter, `max_delay`, `max_time`, `retry_if`, `retry_if_result`, `on_retry` (async hooks too); `delay_from=retry_after_header` honours `Retry-After`; never retries cancellation |
-| | `RetryBudget` | One retry allowance shared across functions, so a failing dependency does not trigger a retry storm |
-| | `retrying`, `Retrying` | Retry an inline block (`for attempt in retrying(...)`, sync and `async for`) |
-| | `retry_stats`, `RetryStats` | Attempts, successes and failures per retried function |
-| | `fallback`, `suppress` | Return a default (or handler result), or swallow chosen exceptions |
-| | `circuit_breaker`, `CircuitBreaker` | Fail fast while a dependency is down; `success_threshold`, `exclude`, `on_state_change`, `.stats`; one breaker can guard many functions |
-| | `timeout`, `Timeout` | Decorator or `with timeout(5):` / `async with`; raises `TimeoutExpired`; `cleanup_grace=` bounds async cleanup |
-| | `deadline`, `Deadline` | A shared time budget; `retry` and `timeout` clamp to it |
-| | `hedge` | Fire a backup call when the first is slow and take the first success (idempotent calls only) |
-| **Async toolkit** | `gather_limit`, `map_async`, `amap_iter` | Bounded concurrency, lazy input, ordered results; everything is cancelled and awaited on error |
-| | `race`, `RaceFailed` | First success wins, the rest are cancelled |
-| | `run_sync` | Call async code from sync code (refuses inside a running loop) |
-| **Caching** | `memoize` | LRU + TTL, `typed`, `key=`, per-item `ttl=`, `cache_exceptions=`, `stale_ttl=` (serve stale while refreshing), `per_instance=True`, `cache_info/clear/delete/contains/get`; async in-flight dedupe |
-| | `CacheStore` | Protocol to keep `memoize` entries in your own store (dict, Redis, ...) |
-| | `cached_property`, `invalidate` | `functools.cached_property` plus `ttl`, locking and `async def` getters |
-| | `once`, `cache` | Run once and reuse (thread-safe, `.reset()`); `cache` is the v0.1 name for `memoize(ttl=...)` |
-| **Concurrency & limits** | `rate_limit`, `RateLimiter` | Sliding window, `block=True`, `key=`, several limits, one budget shared across functions |
-| | `Bulkhead`, `limit_concurrency` | Cap concurrent calls, bound the queue, raise `BulkheadFull` |
-| | `throttle`, `debounce` | At most once per interval; run after calls stop (`.cancel()`, `.flush()`) |
-| | `singleflight`, `run_in_thread` | Share one execution between identical concurrent calls; run in a thread, get a `Future` |
-| | `periodic` | Run a function every N seconds in the background, without drift, with clean `start()`/`stop()` |
-| **Batching** | `batch_calls` | DataLoader pattern: many single-item calls become one bulk call; sync and async, deduped |
-| **Observability & metrics** | `count_calls` | `.stats`: calls, errors, in-flight, mean, p50, p95, p99 |
-| | `subscribe`, `listening` | One event hook for retry, cache, circuit, limiter, bulkhead and timeout events (`python_wrap.events` also has `filter_events`, `EVENT_NAMES`) |
-| | `log_args`, `log_return`, `trace`, `audit` | Structured, redacted logging; `AuditRecord` to a sink; `trace(otel=True)` opens an OpenTelemetry span |
-| | `log_context`, `current_log_context` | Contextvar fields in every log line and audit record |
-| | `timing`, `profile`, `measure_memory`, `benchmark` | Duration with `threshold=`/`callback=`, `cProfile`, `tracemalloc`, `benchmark_async` |
-| **Validation** | `enforce_types`, `validate_args`, `check_type` | Check from annotations, with predicates, or with explicit types |
-| **State** | `transactional`, `Transaction`, `current_transaction` | Commit and rollback callbacks, usable as a (async) context manager |
-| | `revert_on_failure` | Restore an object's attributes if the call raises |
-| **Configuration** | `configure`, `configured`, `get_config`, `reset_config` | Project-wide defaults for logger, retry options, cache codec and redaction |
-| | `policy`, `Policy` | Named, immutable decorator bundles applied in the recommended order |
-| **Testing** (`python_wrap.testing`) | `fast_mode`, `disable_retries`, `disable_rate_limits`, `disable_caching`, `overrides` | Skip waits, cap retries, switch limiters and caches off |
-| | `FakeClock`, `fake_clock`, `spy`, `spy_on`, `eventually` | Control time, record calls, wait for background work; pytest fixtures `pw_fake_clock`, `pw_fast_mode` |
-| **Dev tools** | `deprecate`, `mock_data`, `compose`, `wrap_methods` | Deprecation warnings at the caller, fixed test data, decorator bundles, decorate a whole class |
+### 1. Core Resilience & Concurrency
+
+Importable from `python_wrap` (lazy-loaded on demand; the [stable core](https://pythonwrap.readthedocs.io/en/latest/project/stability/) is frozen ahead of 1.0).
+
+| Area | API | What it does |
+| --- | --- | --- |
+| **Retry & fail-soft** | `retry`, `retrying`, `RetryBudget`, `retry_stats`, `fallback`, `suppress` | Exponential backoff, jitter, `max_delay`, `max_time`, `retry_if`, `retry_if_result`, `on_retry`, `delay_from=retry_after_header`; shared retry budgets, inline loops, DB transient predicates (`db_transient`, `postgres_transient`, `mysql_transient`, `sqlserver_transient`); never retries cancellation |
+| **Breakers & timeouts** | `CircuitBreaker`, `circuit_breaker`, `timeout`, `deadline`, `checkpoint`, `CancelToken`, `hedge` | Fail fast with count- or rate-based breakers; per-call `timeout` and shared `deadline` budgets; cooperative sync cancellation; backup calls via `hedge` |
+| **Policies & config** | `policy`, `Policy.explain()`, `presets`, `policies.register`, `@resilient`, `configure`, `switch` | Immutable decorator bundles applied in the recommended order, ready-made presets (`http_client`, `db_call`, `third_party_api`), runtime-reloadable policies, project-wide defaults |
+| **Caching** | `memoize`, `CacheStore`, `cached_property`, `invalidate`, `once`, `expiring` | LRU + TTL, signature-bound keys, `stale_ttl=`, `singleflight=True`, `tags=`, `lock=`, `cache_exceptions=`, async in-flight dedupe, credential refresh |
+| **Concurrency & limits** | `rate_limit`, `RateLimiter`, `Bulkhead`, `limit_concurrency`, `AdaptiveLimiter`, `throttle`, `debounce`, `singleflight`, `run_in_thread`, `periodic`, `shutdown.drain()` | Sliding-window rate limits (`block=True`, `key=`, `per_instance=`), bounded queues (`BulkheadFull`), adaptive overload control, background tasks, graceful shutdown |
+| **Async & batching** | `gather_limit`, `map_async`, `amap_iter`, `race`, `run_sync`, `batch_calls`, `buffered`, `process_batches` | Bounded concurrency with structured cancellation, DataLoader-style deduped batching, crash-recoverable buffered writes (`SQLiteJournal`) |
+| **Observability & dev** | `count_calls`, `subscribe`, `listening`, `log_args`, `log_return`, `trace`, `audit`, `log_context`, `timing`, `profile`, `measure_memory`, `benchmark`, `enforce_types`, `validate_args`, `transactional`, `revert_on_failure`, `compose`, `wrap_methods` | Unified event stream, redacted structured logging, latency percentiles, strict runtime type checking, commit/rollback hooks, class-wide wrapping |
+| **Testing** | `python_wrap.testing` (`fast_mode`, `FakeClock`, `fake_clock`, `spy`, `eventually`, `disable_*`, `overrides`), `python_wrap.chaos` | Instant deterministic retries, virtual clocks, fault injection, pytest fixtures (`pw_fake_clock`, `pw_fast_mode`) |
 
 Exceptions live in `python_wrap.errors` and at the top level: `PythonWrapError`, `TimeoutExpired` (a `TimeoutError`), `RateLimitExceeded`, `CircuitOpenError`, `BulkheadFull`, `BatchError`, `ValidationError` (a `ValueError`) and `ArgumentTypeError` (a `TypeError`).
+
+### 2. Distributed, HTTP & Web
+
+Optional integrations that use your existing Redis, SQLAlchemy, HTTP, web framework, Celery, or telemetry clients — still zero runtime dependencies.
+
+| Area | API | What it does |
+| --- | --- | --- |
+| **HTTP clients** | `python_wrap.http`: `HttpPolicy`, `PolicyTransport` / `AsyncPolicyTransport`, `RetryTransport` / `AsyncRetryTransport`, `mount_policy`, `http_retry` | Method-safe retries, per-host breakers/limiters/bulkheads, deadline-clamped timeouts, `propagate=True` request-id/deadline headers, and shared Redis 429 pauses across httpx, requests, and aiohttp ([HTTP clients](https://pythonwrap.readthedocs.io/en/latest/features/resilience/http-clients/)) |
+| **Shared stores & state** | `RedisStore`, `AsyncRedisStore`, `amemoize`, `ThreadedStore`, `RedisBreakerState` / `AsyncRedisBreakerState`, `SQLiteBreakerState`, `RedisWindow` / `AsyncRedisWindow`, `Quota` | Multi-process and async-native caches, circuit breakers, sliding windows, and quotas with local fallback on backend outage |
+| **Web & idempotency** | `IdempotencyMiddleware` (ASGI/WSGI), `idempotent`, `SqlResultStore`, `single_instance`, `ContextFilter`, Flask/FastAPI/Django adapters | End-to-end safe `POST` retries with native async store/lease support, background lease renewal, SQLAlchemy result storage, RateLimit and `problem+json` helpers, and request context propagation |
+| **Background workers** | `python_wrap.celery`: `shared_breaker`, `retry_task`, `resilient_task`, `idempotent_task` | Shared breakers, delivery-scoped task idempotency, deadline inheritance, and broker-friendly requeues |
+| **Metrics & diagnostics** | `PrometheusExporter`, `StatsDExporter`, OpenTelemetry adapter, `Dashboard`, `health.summary()`, `attempt_history(exc)`, `python -m python_wrap doctor --format json\|sarif`, `python -m python_wrap migrate` | Production metrics, live dashboard, health endpoints, Sentry breadcrumbs, static stack auditing (text, JSON, SARIF, `--multiprocess`), and tenacity/backoff codemod |
+
+Distributed leases and stored results do not promise exactly-once external side effects after a crash or lease expiry. See [`docs/project/stability.md`](https://github.com/LitePy/PythonWrap/blob/main/docs/project/stability.md) for module stability status.
+
+### 3. AI & Agent Safety
+
+Resilience, cost controls, and tool safety for LLM apps and autonomous agents. Provider SDKs are read by duck typing with no vendor packages imported; import helpers from `python_wrap.llm`, `python_wrap.agents`, `python_wrap.genai`, and `python_wrap.adapters.*` (`mcp_guard` is also available at the top level).
+
+| Area | API | What it does |
+| --- | --- | --- |
+| **LLM resilience & cost** | `llm_retry`, `presets.llm_client()`, `Budget`, `@budget`, `token_rate_limit`, `SharedTokenWindow`, `fallback_models`, `stream_timeout`, `llm_cache` | Retry 429/529 with `Retry-After` (never 4xx), cap tokens and dollars per call/user/run, share token limits across workers, fall back across models, guard stalled streams, cache responses |
+| **Agent & MCP safety** | `@tool`, `ToolPolicy`, `agent_run`, `EffectLedger`, `mcp_guard`, `validated()` | Idempotent tools with approval hooks and dry-run, loop/step/time caps (`max_steps=`, `max_seconds=`, `max_repeats=`), crash-safe side-effect ledger, MCP host guards, bounded output repair |
+| **SDK adapters** | `guard_openai`, `guard_anthropic`, LangChain (`guard_chat_model`, `PythonWrapCallback`), pydantic-ai (`PythonWrapCapability`, `guard_tool`), OpenAI Agents SDK (`AgentsGuard`) | Coordinated retries (`no_sdk_retries`), budgets, header-seeded rate limits, `resume_safe` streams, `CacheGuard`, tool timeouts/idempotency, and sub-agent loop detection |
+| **Tracing, replay & testing** | `traced_llm`, `traced_tool`, `Redactor`, `AuditTape`, `replay`, `Cassette`, `fake_llm`, `chaos.llm` | Trace, redact, record, and replay LLM and tool calls; test agents deterministically in milliseconds |
+| **Agent discoverability** | `llms.txt`, `python -m python_wrap api / recipe / guide / mcp` | Machine-readable API, recipes, and MCP server so coding agents use python-wrap accurately |
+
+Optional extras such as `pip install "python-wrap[openai]"` are only needed to run SDK contract tests. See [AI and agents](https://pythonwrap.readthedocs.io/en/latest/features/ai/llm-calls/), `examples/projects/`, and `examples/sdk_adapters/`.
 
 ## Highlights
 
