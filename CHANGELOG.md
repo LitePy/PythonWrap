@@ -15,6 +15,9 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 - Top-level `python_wrap` imports now load lazily via PEP 562 `__getattr__`, reducing cold startup time.
 - `python -m python_wrap doctor` supports `--format json` and `--format sarif` for CI integration.
 - ASGI and WSGI `IdempotencyMiddleware` now support native async stores and leases, background lease renewal for long-running handlers, and reject duplicate `Idempotency-Key` headers.
+- `python_wrap.adapters.guard_google_genai` (`GuardedGoogleGenAI`) wraps duck-typed `google-genai` sync and async clients (`models.generate_content`, `generate_content_stream`, `aio.models.*`) with retries, budgets, token rate limits, and resume-safe streams.
+- `python_wrap.llm.PriceTable` (`from_json`, `with_overrides`, `lookup`) and process-wide `register_prices`/`default_prices`/`reset_prices` provide pluggable model pricing for `Budget`; `read_usage` now also recognizes Gemini `usage_metadata` and AWS Bedrock `inputTokens`/`outputTokens`.
+- `python_wrap.propagation` now propagates `X-Run-ID` (when `genai`/`agents` is active), exports `budget_headers()` for remaining token/USD budget hints, and provides `PropagatedContext`, `parse_headers()`, and `incoming_context()` for inbound request context setup.
 
 ### Fixed
 

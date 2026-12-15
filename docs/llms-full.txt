@@ -4651,6 +4651,8 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   The proxy `guard_openai` and `guard_anthropic` return.
 - `python_wrap.adapters.GuardedEmbeddings`: `GuardedEmbeddings(model: Any, **options: Any)`
   Apply retry, budget and token limits to a LangChain embeddings model.
+- `python_wrap.adapters.GuardedGoogleGenAI`: `GuardedGoogleGenAI(client: Any, **options: Any)`
+  The proxy `guard_google_genai` returns; see `GuardedClient` for the layers.
 - `python_wrap.adapters.GuardedOpenAI`: `GuardedOpenAI(client: Any, **options: Any)`
   The proxy `guard_openai` returns; see `GuardedClient` for the layers.
 - `python_wrap.adapters.PromptCacheWarning`
@@ -4669,6 +4671,8 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Wrap a LangChain chat model so each call is retried, budgeted and limited once.
 - `python_wrap.adapters.guard_embeddings`: `guard_embeddings(model: Any, *, budget: Budget | None = None, limiter: TokenRateLimiter | None = None, policy: Callable[[Callable[..., Any]], Callable[..., Any]] | None = None, attempts: int = 4, retry: Mapping[str, Any] | None = None) -> GuardedEmbeddings`
   Guard embedding calls and charge estimated input tokens.
+- `python_wrap.adapters.guard_google_genai`: `guard_google_genai(client: Any, *, budget: Budget | None = None, limiter: TokenRateLimiter | None = None, policy: Callable[[Callable[..., Any]], Callable[..., Any]] | None = None, attempts: int = 4, retry: Mapping[str, Any] | None = None, owns_retries: bool = True, trace: bool | Mapping[str, Any] = False, cache_guard: CacheGuard | None = None, first_token: float | None = None, chunk_gap: float | None = None, total: float | None = None, limiter_key: Callable[[Mapping[str, Any]], str] | None = None) -> GuardedGoogleGenAI`
+  Wrap a ``google.genai.Client`` so every call is retried, budgeted and rate limited once.
 - `python_wrap.adapters.guard_openai`: `guard_openai(client: Any, *, budget: Budget | None = None, limiter: TokenRateLimiter | None = None, policy: Callable[[Callable[..., Any]], Callable[..., Any]] | None = None, attempts: int = 4, retry: Mapping[str, Any] | None = None, owns_retries: bool = True, trace: bool | Mapping[str, Any] = False, cache_guard: CacheGuard | None = None, read_headers: bool = True, first_token: float | None = None, chunk_gap: float | None = None, total: float | None = None, is_async: bool | None = None, limiter_key: Callable[[Mapping[str, Any]], str] | None = None) -> GuardedOpenAI`
   Wrap an OpenAI SDK client so every call is retried, budgeted and rate limited once.
 - `python_wrap.adapters.no_sdk_retries`: `no_sdk_retries(client: C) -> C`
@@ -4995,6 +4999,8 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Type alias: python_wrap.llm.BudgetBackend
 - `python_wrap.llm.BudgetExceeded`: `BudgetExceeded(message: str, *, budget: str, scope: str, tokens: int, usd: float, limit_tokens: int | None, limit_usd: float | None)`
   A token or dollar `Budget` is used up, so the call was not made.
+- `python_wrap.llm.PriceTable`: `PriceTable(prices: Mapping[str, tuple[float, float]] | None = None)`
+  An immutable ``{model: (usd_per_million_input, usd_per_million_output)}`` table.
 - `python_wrap.llm.RedisBudgetBackend`: `RedisBudgetBackend(client: Any, prefix: str = 'python-wrap:budget')`
   A `BudgetBackend` on Redis, so every worker process shares one budget.
 - `python_wrap.llm.Spend`: `Spend(tokens: int = 0, usd: float = 0.0)`
@@ -5007,6 +5013,8 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Tokens one LLM call used.
 - `python_wrap.llm.budget`: `budget(*, tokens: int | None = None, usd: float | None = None, per: Scope = 'total', key: Callable[..., Hashable] | None = None, period: float | None = None, prices: Prices | None = None, model: str | None = None, usage: UsageReader | None = None, name: str = 'budget', backend: BudgetBackend | None = None) -> Budget`
   Build a `Budget`; ``@budget(tokens=50_000, per="key", key=...)`` decorates directly.
+- `python_wrap.llm.default_prices`: `default_prices() -> PriceTable`
+  The registered process-wide default prices (empty until `register_prices`).
 - `python_wrap.llm.estimate_tokens`: `estimate_tokens(*args: Any, **kwargs: Any) -> int`
   A dependency-free token estimate for a request: about four characters per token.
 - `python_wrap.llm.fallback_models`: `fallback_models(models: Sequence[Callable[..., Any]] | None = None, /, *, backups: Sequence[Callable[..., Any]] = (), names: Sequence[str] | None = None, on: ExceptionTypes | Callable[[BaseException], bool] | None = None, breaker: bool | Mapping[str, CircuitBreaker] = True, cached_answer: bool | Any = False, name: str | None = None) -> Any`
@@ -5021,6 +5029,10 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   True when an LLM call that raised ``exc`` is worth retrying.
 - `python_wrap.llm.read_usage`: `read_usage(response: Any) -> Usage | None`
   Read token usage from a provider response without importing its SDK.
+- `python_wrap.llm.register_prices`: `register_prices(prices: Mapping[str, tuple[float, float]]) -> PriceTable`
+  Merge ``prices`` into the process-wide defaults `Budget` uses when ``prices=None``.
+- `python_wrap.llm.reset_prices`: `reset_prices() -> None`
+  Forget every registered default price (keeps tests isolated).
 - `python_wrap.llm.stream_timeout`: `stream_timeout(source: Any = None, /, *, first_token: float | None = None, chunk_gap: float | None = None, total: float | None = None) -> Any`
   Time limits for a streamed LLM response: first chunk, gap between chunks, total.
 - `python_wrap.llm.token_rate_limit`: `token_rate_limit(tokens_per_minute: int, *, estimate: Callable[..., int] | int | None = None, usage: UsageReader | None = None, block: bool = True, max_wait: float | None = None, name: str = 'tokens', store: Any = None) -> TokenRateLimiter`
@@ -5190,13 +5202,27 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
 - `python_wrap.processing`
   Per-item batch outcomes and explicit checkpoints for resumable processing.
 - `python_wrap.propagation`
-  Carry the request id and the remaining deadline across process boundaries.
+  Carry request id, remaining deadline, run id, and budget across process boundaries.
+- `python_wrap.propagation.PropagatedContext`: `PropagatedContext(request_id: str | None = None, deadline: float | None = None, run_id: str | None = None, budget_tokens: int | None = None, budget_usd: float | None = None)`
+  Parsed propagation headers from an inbound request or message.
+- `python_wrap.propagation.all_header_names`: `all_header_names() -> dict[str, str]`
+  A copy of all propagation header names currently in force.
+- `python_wrap.propagation.budget_headers`: `budget_headers(budget: Any, *, key: str | None = None, run: str | None = None) -> dict[str, str]`
+  Build outgoing remaining-budget headers from a ``Budget`` instance.
 - `python_wrap.propagation.deadline_budget`: `deadline_budget(header: Any, budget: float | None, *, trust: bool) -> float | None`
   The budget for an inbound request: the smaller of ``budget`` and the header, if trusted.
+- `python_wrap.propagation.header_names`: `header_names() -> tuple[str, str]`
+  The ``(request_id, deadline)`` header names in force.
+- `python_wrap.propagation.incoming_context`: `incoming_context(headers: Any, *, budget: float | None = None, trust_deadline: bool = False) -> Iterator[PropagatedContext]`
+  Parse inbound propagation headers and bind them for the duration of a block.
 - `python_wrap.propagation.outgoing_headers`: `outgoing_headers() -> dict[str, str]`
-  Headers for an outgoing call: the bound request id and the remaining deadline in ms.
-- `python_wrap.propagation.set_headers`: `set_headers(*, request_id: str | None = None, deadline: str | None = None) -> None`
-  Rename the request-id and/or deadline header for this process.
+  Headers for an outgoing call: request id, remaining deadline in ms, and run id.
+- `python_wrap.propagation.parse_headers`: `parse_headers(headers: Any, *, budget: float | None = None, trust_deadline: bool = False) -> PropagatedContext`
+  Parse propagation headers from a mapping or ASGI-style header pairs.
+- `python_wrap.propagation.run_id_header`: `run_id_header() -> str`
+  The run-id header name in force.
+- `python_wrap.propagation.set_headers`: `set_headers(*, request_id: str | None = None, deadline: str | None = None, run_id: str | None = None, budget_tokens: str | None = None, budget_usd: str | None = None) -> None`
+  Rename one or more propagation headers for this process.
 - `python_wrap.pytest_plugin`
   Opt-in pytest fixtures for LLM cassettes and HTTP-level chaos.
 - `python_wrap.pytest_plugin.chaos_llm_http`: `chaos_llm_http() -> LLMHTTPFaults`
