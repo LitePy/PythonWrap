@@ -470,7 +470,9 @@ def measure_memory(
         extensions that bypass its allocator) is seen, and tracing slows the program.
         A measured function that starts a plain `threading.Thread` running *another*
         measured function and then joins it would wait forever with ``exclusive=True``;
-        use ``exclusive=False`` there (measurements may then overlap).
+        use ``exclusive=False`` there (measurements may then overlap). On free-threaded
+        CPython 3.14, ``tracemalloc`` itself can deadlock or crash while other threads
+        run; use this decorator there only in single-threaded code.
 
     Args:
         func: The function, when used as a bare ``@measure_memory``.
