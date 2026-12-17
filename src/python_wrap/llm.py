@@ -771,7 +771,7 @@ class PriceTable(Mapping[str, tuple[float, float]]):
 
 
 _default_prices = PriceTable()
-_default_lock = threading.Lock()
+_default_lock = _fork.ForkSafeLock()
 
 
 def register_prices(prices: Mapping[str, tuple[float, float]]) -> PriceTable:
