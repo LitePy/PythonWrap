@@ -37,6 +37,7 @@ import hashlib
 import inspect
 import json
 import math
+import os
 import queue
 import threading
 import time
@@ -54,6 +55,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from pathlib import Path
 from types import MappingProxyType, TracebackType
 from typing import TYPE_CHECKING, Any, Literal, ParamSpec, Protocol, TypeVar, cast, overload
 
@@ -71,12 +73,14 @@ __all__ = [
     "Budget",
     "BudgetBackend",
     "BudgetExceeded",
+    "PriceTable",
     "RedisBudgetBackend",
     "Spend",
     "StreamTimeout",
     "TokenRateLimiter",
     "Usage",
     "budget",
+    "default_prices",
     "estimate_tokens",
     "fallback_models",
     "llm_cache",
@@ -84,6 +88,8 @@ __all__ = [
     "llm_retry_after",
     "llm_transient",
     "read_usage",
+    "register_prices",
+    "reset_prices",
     "stream_timeout",
     "token_rate_limit",
 ]
@@ -595,7 +601,9 @@ def read_usage(response: Any) -> Usage | None:
     (Anthropic style, plus ``cache_creation_input_tokens`` and
     ``cache_read_input_tokens``, added to the input count) or ``prompt_tokens`` /
     ``completion_tokens`` (OpenAI style), as attributes or dict keys, and a
-    ``model`` field next to it. A `Usage` is returned as is.
+    ``model`` field next to it. Also Google GenAI ``usage_metadata``
+    (``prompt_token_count`` / ``candidates_token_count``) and AWS Bedrock Converse
+    ``usage`` (``inputTokens`` / ``outputTokens``). A `Usage` is returned as is.
 
     Args:
         response: A response object or dict.
@@ -621,13 +629,24 @@ def read_usage(response: Any) -> Usage | None:
             return None
         meta = _field(response, "response_metadata")
         model = _field(meta, "model_name") or _field(meta, "model")
+        gemini_in = _count(raw, "prompt_token_count")
+        gemini_out = _count(raw, "candidates_token_count")
+        if gemini_in is not None or gemini_out is not None:
+            # Google GenAI: prompt_token_count already includes cached content; thinking
+            # tokens are billed as output.
+            name = _field(response, "model_version") or _field(response, "model") or model
+            return Usage(
+                gemini_in or 0,
+                (gemini_out or 0) + (_count(raw, "thoughts_token_count") or 0),
+                name if isinstance(name, str) and name else None,
+            )
         inputs, outputs = _count(raw, "input_tokens"), _count(raw, "output_tokens")
         if inputs is None and outputs is None:
             return None
         # LangChain's input_tokens already include cache reads.
         return Usage(inputs or 0, outputs or 0, model if isinstance(model, str) and model else None)
-    inputs = _count(raw, "input_tokens", "prompt_tokens")
-    outputs = _count(raw, "output_tokens", "completion_tokens")
+    inputs = _count(raw, "input_tokens", "prompt_tokens", "inputTokens")
+    outputs = _count(raw, "output_tokens", "completion_tokens", "outputTokens")
     if inputs is None and outputs is None:
         return None
     cached = (_count(raw, "cache_creation_input_tokens") or 0) + (
@@ -667,6 +686,112 @@ def _price(prices: Prices, model: str | None) -> tuple[float, float] | None:
         if matches:
             return prices[max(matches, key=len)]
     return prices.get("*")
+
+
+class PriceTable(Mapping[str, tuple[float, float]]):
+    """An immutable ``{model: (usd_per_million_input, usd_per_million_output)}`` table.
+
+    Pass it wherever ``prices=`` is accepted (`Budget`, ``genai.instrument``). Lookup
+    is exact, then the longest model-name prefix, then ``"*"``.
+
+    Example:
+        ```python
+        from python_wrap.llm import PriceTable
+
+        table = PriceTable.from_json('{"m-1": [1.0, 4.0], "*": {"input": 2, "output": 8}}')
+        assert table.lookup("m-1-2026") == (1.0, 4.0)
+        assert table.with_overrides({"m-1": (0.5, 2.0)})["m-1"] == (0.5, 2.0)
+        ```
+    """
+
+    def __init__(self, prices: Mapping[str, tuple[float, float]] | None = None) -> None:
+        table: dict[str, tuple[float, float]] = {}
+        for model, price in (prices or {}).items():
+            if not isinstance(model, str) or not model:
+                raise ValueError(f"model names must be non-empty strings, got {model!r}")
+            try:
+                inp, out = price
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"price for {model!r} must be (input, output), got {price!r}"
+                ) from exc
+            for value in (inp, out):
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not math.isfinite(value)
+                    or value < 0
+                ):
+                    raise ValueError(f"price for {model!r} must be finite and >= 0, got {price!r}")
+            table[model] = (float(inp), float(out))
+        self._prices = table
+
+    @classmethod
+    def from_json(cls, source: str | os.PathLike[str]) -> PriceTable:
+        """Load ``{"model": [in, out]}`` or ``{"model": {"input": in, "output": out}}``.
+
+        ``source`` is a `pathlib.Path` (or path-like) to a JSON file, or a JSON string
+        (a string not starting with ``{`` is read as a file path).
+        """
+        if isinstance(source, str) and source.lstrip().startswith("{"):
+            text = source
+        else:
+            text = Path(source).read_text(encoding="utf-8")
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            raise ValueError("a price table must be a JSON object of model -> prices")
+        prices: dict[str, tuple[float, float]] = {}
+        for model, entry in data.items():
+            if isinstance(entry, dict):
+                if "input" not in entry or "output" not in entry:
+                    raise ValueError(f"price for {model!r} needs 'input' and 'output'")
+                entry = (entry["input"], entry["output"])
+            prices[model] = entry
+        return cls(prices)
+
+    def with_overrides(self, overrides: Mapping[str, tuple[float, float]]) -> PriceTable:
+        """A new table with ``overrides`` added or replacing entries."""
+        return PriceTable({**self._prices, **dict(overrides)})
+
+    def lookup(self, model: str | None) -> tuple[float, float] | None:
+        """The price for ``model``: exact, longest prefix, or ``"*"``; None if unknown."""
+        return _price(self._prices, model)
+
+    def __getitem__(self, model: str) -> tuple[float, float]:
+        return self._prices[model]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._prices)
+
+    def __len__(self) -> int:
+        return len(self._prices)
+
+    def __repr__(self) -> str:
+        return f"PriceTable({self._prices!r})"
+
+
+_default_prices = PriceTable()
+_default_lock = _fork.ForkSafeLock()
+
+
+def register_prices(prices: Mapping[str, tuple[float, float]]) -> PriceTable:
+    """Merge ``prices`` into the process-wide defaults `Budget` uses when ``prices=None``."""
+    global _default_prices
+    with _default_lock:
+        _default_prices = _default_prices.with_overrides(prices)
+        return _default_prices
+
+
+def default_prices() -> PriceTable:
+    """The registered process-wide default prices (empty until `register_prices`)."""
+    return _default_prices
+
+
+def reset_prices() -> None:
+    """Forget every registered default price (keeps tests isolated)."""
+    global _default_prices
+    with _default_lock:
+        _default_prices = PriceTable()
 
 
 def _cost(usage: Usage, prices: Prices | None, default_model: str | None) -> float:
@@ -933,8 +1058,12 @@ class Budget:
             raise ValueError('per="key" needs key=, a function of the call arguments')
         if period is not None and (not math.isfinite(period) or period <= 0):
             raise ValueError(f"period must be positive, got {period!r}")
+        if usd is not None and prices is None and default_prices():
+            prices = default_prices()  # shortcut: snapshot at construction, not live
         if usd is not None and not prices:
-            raise ValueError("a usd= limit needs prices= to turn tokens into dollars")
+            raise ValueError(
+                "a usd= limit needs prices= (or register_prices()) to turn tokens into dollars"
+            )
         if not name:
             raise ValueError("name must not be empty")
         self.tokens, self.usd, self.per, self.key = tokens, usd, per, key
@@ -1187,17 +1316,20 @@ def _text_len(value: Any) -> int:
     if isinstance(value, str):
         return len(value)
     if isinstance(value, Mapping):
-        return sum(_text_len(value.get(name)) for name in ("content", "text"))
+        return sum(_text_len(value.get(name)) for name in ("content", "text", "parts"))
     if isinstance(value, (list, tuple)):
         return sum(_text_len(item) for item in value)
-    content = getattr(value, "content", None)
-    return _text_len(content) if content is not None else 0
+    for name in ("content", "text", "parts"):  # parts/text: Google GenAI Content and Part
+        content = getattr(value, name, None)
+        if content is not None:
+            return _text_len(content)
+    return 0
 
 
 def estimate_tokens(*args: Any, **kwargs: Any) -> int:
     """A dependency-free token estimate for a request: about four characters per token.
 
-    Counts the text in ``messages``, ``prompt``, ``input`` and ``system`` keyword
+    Counts the text in ``messages``, ``prompt``, ``input``, ``system`` and ``contents`` keyword
     arguments and positional strings, plus the requested output allowance
     (``max_tokens``, ``max_output_tokens`` or ``max_completion_tokens``). Pass your own
     ``estimate=`` (a real tokenizer) to `token_rate_limit` when precision matters.
@@ -1205,7 +1337,10 @@ def estimate_tokens(*args: Any, **kwargs: Any) -> int:
     Returns:
         The estimated total tokens (at least 1).
     """
-    chars = sum(_text_len(kwargs.get(name)) for name in ("messages", "prompt", "input", "system"))
+    chars = sum(
+        _text_len(kwargs.get(name))
+        for name in ("messages", "prompt", "input", "system", "contents")
+    )
     chars += sum(_text_len(arg) for arg in args if isinstance(arg, (str, list, tuple)))
     output = 0
     for name in ("max_tokens", "max_output_tokens", "max_completion_tokens"):

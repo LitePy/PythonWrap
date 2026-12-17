@@ -10,6 +10,29 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 ## [Unreleased]
 
+## [0.6.0b2] - 2026-12-15
+
+### Added
+
+- Top-level `python_wrap` imports now load lazily via PEP 562 `__getattr__`, reducing cold startup time.
+- `python -m python_wrap doctor` supports `--format json` and `--format sarif` for CI integration.
+- ASGI and WSGI `IdempotencyMiddleware` now support native async stores and leases, background lease renewal for long-running handlers, and reject duplicate `Idempotency-Key` headers.
+- `python_wrap.adapters.guard_google_genai` (`GuardedGoogleGenAI`) wraps duck-typed `google-genai` sync and async clients (`models.generate_content`, `generate_content_stream`, `aio.models.*`) with retries, budgets, token rate limits, and resume-safe streams.
+- `python_wrap.llm.PriceTable` (`from_json`, `with_overrides`, `lookup`) and process-wide `register_prices`/`default_prices`/`reset_prices` provide pluggable model pricing for `Budget`; `read_usage` now also recognizes Gemini `usage_metadata` and AWS Bedrock `inputTokens`/`outputTokens`.
+- `python_wrap.propagation` now propagates `X-Run-ID` (when `genai`/`agents` is active), exports `budget_headers()` for remaining token/USD budget hints, and provides `PropagatedContext`, `parse_headers()`, and `incoming_context()` for inbound request context setup.
+- `ResilienceMiddleware` (ASGI) and `WsgiResilienceMiddleware` (WSGI) in `python_wrap.web` provide one-line request-ID/deadline propagation, graceful shutdown drain (`503`), `Bulkhead`/`AdaptiveLimiter` guarding, and RFC 9457 `problem+json` error translation.
+- `gather_settled` (`SettledItem`, `SettledResult`) in `python_wrap.aio` (and top-level) adds partial-failure bounded async fan-out with overall timeout support.
+- `iter_timeout` and `retry_iter` in `python_wrap.streaming` (and top-level) add sync/async generator timeout and safe retry support.
+- `PolicyRegistry.load_from_toml()` and `PolicyRegistry.load_from_env()` enable declarative policy loading from `pyproject.toml`/TOML files and `PW_*` environment-variable overrides.
+- `.pre-commit-hooks.yaml` provides `python-wrap-doctor` and `python-wrap-doctor-sarif` hooks for pre-commit and CI code scanning.
+
+### Fixed
+
+- `_Alarm.__enter__` no longer leaks `SIGALRM` handlers or `CancelToken` state when `SignalTimerConflictWarning` is turned into an error.
+- Sync thread-fallback `timeout` now uses a bounded worker pool to prevent unbounded thread growth under timed-out calls.
+- `retry` and `HttpRetryPolicy` strictly reject `NaN`, `inf`, and `bool` timing/attempt parameters.
+- `RetryStats.last_exception` no longer retains exception tracebacks and local stack frames across calls.
+
 ## [0.6.0b1] - 2026-12-04
 
 This beta consolidates the feature work, fixes, default changes and API removals

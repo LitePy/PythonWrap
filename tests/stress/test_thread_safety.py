@@ -1083,7 +1083,14 @@ def test_retry_async_across_event_loops() -> None:
 
 # --------------------------------------------------------- measure_memory refcounting
 
+# tracemalloc with other threads running deadlocks or segfaults inside CPython 3.14t.
+needs_safe_tracemalloc = pytest.mark.skipif(
+    not getattr(sys, "_is_gil_enabled", lambda: True)(),
+    reason="CPython free-threading bug: tracemalloc deadlocks/segfaults with threads",
+)
 
+
+@needs_safe_tracemalloc
 def test_measure_memory_tracing_refcount() -> None:
     if tracemalloc.is_tracing():
         pytest.skip("tracemalloc already running")
@@ -1104,6 +1111,7 @@ def test_measure_memory_tracing_refcount() -> None:
     assert not tracemalloc.is_tracing()
 
 
+@needs_safe_tracemalloc
 def test_measure_memory_leaves_external_tracing_running() -> None:
     if tracemalloc.is_tracing():
         pytest.skip("tracemalloc already running")

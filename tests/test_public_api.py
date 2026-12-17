@@ -1,6 +1,8 @@
 """The public surface: every name is importable, and v0.1 call forms keep working."""
 
 import inspect
+import subprocess
+import sys
 import warnings
 from datetime import timedelta
 
@@ -75,3 +77,55 @@ def test_removed_llm_and_agent_names_require_submodule_imports():
         with pytest.raises(AttributeError):
             getattr(python_wrap, name)
     assert python_wrap.mcp_guard.__module__ == "python_wrap.mcp_guard"
+
+
+def test_lazy_imports_defer_submodules_and_cache_in_globals():
+    code = (
+        "import sys, python_wrap\n"
+        "for mod in (\n"
+        "    'python_wrap.retry',\n"
+        "    'python_wrap.timing',\n"
+        "    'python_wrap.circuit',\n"
+        "    'python_wrap.mcp_guard',\n"
+        "):\n"
+        "    assert mod not in sys.modules, f'{mod} was eagerly imported'\n"
+        "assert 'retry' not in python_wrap.__dict__\n"
+        "fn = python_wrap.retry\n"
+        "assert callable(fn)\n"
+        "assert 'python_wrap.retry' in sys.modules\n"
+        "assert python_wrap.__dict__['retry'] is fn\n"
+        "assert 'python_wrap.timing' not in sys.modules\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_submodule_import_does_not_shadow_lazy_symbol():
+    code = (
+        "from python_wrap.retry import RetryBudget\n"
+        "import python_wrap\n"
+        "assert callable(python_wrap.retry)\n"
+        "assert RetryBudget is python_wrap.RetryBudget\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_dir_lists_all_exports_and_unknown_attr_raises():
+    names = dir(python_wrap)
+    assert names == sorted(names)
+    assert set(python_wrap.__all__) <= set(names)
+    assert set(python_wrap.__all__) == set(python_wrap._LAZY_IMPORTS) | {"__version__", "disabled"}
+    unknown = "no_such_symbol_xyz"
+    with pytest.raises(AttributeError, match=f"has no attribute '{unknown}'"):
+        getattr(python_wrap, unknown)

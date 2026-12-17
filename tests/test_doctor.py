@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import pickle
 import sys
 import types
@@ -21,7 +22,7 @@ from python_wrap import (
     timeout,
 )
 from python_wrap.__main__ import main as cli
-from python_wrap.doctor import Report, doctor, explain
+from python_wrap.doctor import Finding, Report, doctor, explain
 from python_wrap.presets import db_call, http_client, third_party_api
 from python_wrap.stores import RedisStore, json_codec
 
@@ -548,3 +549,110 @@ def test_pw026_silent_with_json_codec():
         return 1.0
 
     assert "PW026" not in [f.code for f in doctor(price).findings]
+
+
+def test_report_to_dict_and_to_sarif_with_location():
+    @retry(max_attempts=None, on=OSError)
+    def risky() -> str:
+        return "ok"
+
+    report = doctor(risky)
+    data = json.loads(json.dumps(report.to_dict()))
+    assert data["target"].endswith("risky")
+    assert data["ok"] is False
+    assert data["location"]["file"].endswith("test_doctor.py")
+    assert isinstance(data["location"]["line"], int) and data["location"]["line"] > 0
+    assert data["layers"][0]["role"] == "retry"
+    assert any(item["code"] == "PW001" for item in data["findings"])
+
+    sarif = json.loads(json.dumps(report.to_sarif()))
+    assert sarif["version"] == "2.1.0"
+    assert sarif["$schema"].endswith("sarif-2.1.0.json")
+    assert len(sarif["runs"]) == 1
+    run = sarif["runs"][0]
+    driver = run["tool"]["driver"]
+    assert driver["name"] == "python-wrap"
+    rule_ids = {rule["id"] for rule in driver["rules"]}
+    assert {f"PW{i:03d}" for i in range(1, 13)} <= rule_ids
+    pw001 = next(res for res in run["results"] if res["ruleId"] == "PW001")
+    assert pw001["level"] == "error"
+    loc = pw001["locations"][0]
+    assert loc["physicalLocation"]["artifactLocation"]["uri"].endswith("test_doctor.py")
+    assert loc["physicalLocation"]["region"]["startLine"] == data["location"]["line"]
+    assert loc["logicalLocations"][0]["fullyQualifiedName"] == report.target
+
+
+def test_report_to_sarif_note_level_and_logical_location_only():
+    report = Report(
+        target="custom_policy",
+        layers=(),
+        findings=(
+            Finding("PW999", "info", "informational note: review config"),
+            Finding("PW008", "warning", "missing RetryBudget"),
+        ),
+    )
+    sarif = report.to_sarif()
+    run = sarif["runs"][0]
+    by_id = {res["ruleId"]: res for res in run["results"]}
+    assert by_id["PW999"]["level"] == "note"
+    assert by_id["PW008"]["level"] == "warning"
+    assert "physicalLocation" not in by_id["PW999"]["locations"][0]
+    assert by_id["PW999"]["locations"][0]["logicalLocations"] == [
+        {"fullyQualifiedName": "custom_policy"}
+    ]
+    assert any(rule["id"] == "PW999" for rule in run["tool"]["driver"]["rules"])
+
+
+def test_cli_doctor_format_json(capsys, monkeypatch):
+    module = types.ModuleType("pw_doctor_json")
+    module.good = http_client("good")  # type: ignore[attr-defined]
+    module.bad = policy(retry=retry(max_attempts=None, on=OSError))  # type: ignore[attr-defined]
+    module.warn = policy(retry=retry(max_attempts=2, on=OSError))  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pw_doctor_json", module)
+
+    assert cli(["doctor", "--format", "json", "pw_doctor_json:good"]) == 0
+    ok_payload = json.loads(capsys.readouterr().out)
+    assert ok_payload["ok"] is True
+    assert len(ok_payload["reports"]) == 1
+    assert ok_payload["reports"][0]["target"] == "good"
+    assert ok_payload["reports"][0]["findings"] == []
+
+    assert cli(["doctor", "--format", "json", "pw_doctor_json:good", "pw_doctor_json:bad"]) == 1
+    mixed = json.loads(capsys.readouterr().out)
+    assert mixed["ok"] is False
+    assert len(mixed["reports"]) == 2
+    assert any(f["code"] == "PW001" for f in mixed["reports"][1]["findings"])
+
+    assert cli(["doctor", "--format", "json", "--strict", "pw_doctor_json:warn"]) == 1
+    strict_payload = json.loads(capsys.readouterr().out)
+    assert strict_payload["ok"] is False
+
+
+def test_cli_doctor_format_sarif(capsys, monkeypatch):
+    @retry(max_attempts=2, on=OSError)
+    def flaky() -> str:
+        return "ok"
+
+    module = types.ModuleType("pw_doctor_sarif")
+    module.good = http_client("good")  # type: ignore[attr-defined]
+    module.bad = policy(retry=retry(max_attempts=None, on=OSError))  # type: ignore[attr-defined]
+    module.flaky = flaky  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pw_doctor_sarif", module)
+
+    assert cli(["doctor", "--format", "sarif", "pw_doctor_sarif:good"]) == 0
+    clean = json.loads(capsys.readouterr().out)
+    assert clean["version"] == "2.1.0"
+    assert clean["runs"][0]["tool"]["driver"]["name"] == "python-wrap"
+    assert clean["runs"][0]["results"] == []
+
+    assert cli(["doctor", "--format", "sarif", "pw_doctor_sarif:bad", "pw_doctor_sarif:flaky"]) == 1
+    sarif = json.loads(capsys.readouterr().out)
+    run = sarif["runs"][0]
+    results = run["results"]
+    assert any(r["ruleId"] == "PW001" and r["level"] == "error" for r in results)
+    flaky_results = [r for r in results if "flaky" in r["message"]["text"]]
+    assert flaky_results
+    assert all(r["level"] in {"error", "warning", "note"} for r in results)
+    assert flaky_results[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"].endswith(
+        "test_doctor.py"
+    )

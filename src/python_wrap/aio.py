@@ -4,6 +4,8 @@
 * `map_async` — apply an async function to every item of a (possibly huge or async)
   iterable, at most `limit` at a time, and collect the results.
 * `amap_iter` — the streaming form of `map_async`: an async generator of results.
+* `gather_settled` — run awaitables concurrently and keep every outcome, successes and
+  failures alike, instead of failing on the first error.
 * `race` — the first awaitable to succeed wins; the others are cancelled.
 * `run_sync` — run a coroutine from synchronous code (never inside a running loop).
 
@@ -16,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import math
 import sys
 from collections.abc import (
     AsyncGenerator,
@@ -28,15 +31,19 @@ from collections.abc import (
     Iterator,
 )
 from contextlib import aclosing
-from typing import Any, Literal, ParamSpec, TypeVar, overload
+from dataclasses import dataclass
+from typing import Any, Generic, Literal, ParamSpec, TypeVar, overload
 
 from python_wrap import _core
 from python_wrap.errors import PythonWrapError, TimeoutExpired
 
 __all__ = [
     "RaceFailed",
+    "SettledItem",
+    "SettledResult",
     "amap_iter",
     "gather_limit",
+    "gather_settled",
     "map_async",
     "race",
     "run_sync",
@@ -54,6 +61,19 @@ P = ParamSpec("P")
 def _check_limit(limit: int) -> None:
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
         raise ValueError(f"limit must be a positive integer, got {limit!r}")
+
+
+def _check_timeout(timeout: float | None, name: str = "timeout") -> None:
+    """``None`` or a finite number > 0 (not a bool)."""
+    if timeout is None:
+        return
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ValueError(f"{name} must be a finite number > 0, got {timeout!r}")
 
 
 async def _await(aw: Awaitable[T]) -> T:
@@ -548,6 +568,129 @@ async def race(*aws: Awaitable[T], timeout: float | None = None) -> T:
         raise asyncio.CancelledError
     failures = [errors[i] for i in sorted(errors)]
     raise RaceFailed(f"all {len(failures)} contestants of race() failed", failures)
+
+
+# ---------------------------------------------------------------------------------------
+# gather_settled
+# ---------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SettledItem(Generic[T]):
+    """Outcome of one awaitable: ``value`` on success, ``error`` on failure."""
+
+    index: int
+    value: T | None = None
+    error: BaseException | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
+
+
+@dataclass(frozen=True)
+class SettledResult(Generic[T]):
+    """All outcomes of `gather_settled`, in input order."""
+
+    items: tuple[SettledItem[T], ...]
+
+    @property
+    def ok_items(self) -> tuple[SettledItem[T], ...]:
+        return tuple(i for i in self.items if i.ok)
+
+    @property
+    def failed_items(self) -> tuple[SettledItem[T], ...]:
+        return tuple(i for i in self.items if not i.ok)
+
+    @property
+    def all_ok(self) -> bool:
+        return all(i.ok for i in self.items)
+
+    @property
+    def any_ok(self) -> bool:
+        return any(i.ok for i in self.items)
+
+    def values(self) -> list[T]:
+        """Values of the successful items, in input order."""
+        return [i.value for i in self.items if i.ok]  # type: ignore[misc]
+
+    def errors(self) -> list[tuple[int, BaseException]]:
+        """``(index, error)`` of the failed items, in input order."""
+        return [(i.index, i.error) for i in self.items if i.error is not None]
+
+    def raise_if_empty(self) -> list[T]:
+        """Return the values, or raise `PythonWrapError` if nothing succeeded."""
+        if not self.any_ok:
+            first = self.errors()[0][1] if self.errors() else None
+            raise PythonWrapError(
+                f"all {len(self.items)} awaitables failed" if self.items else "no awaitables"
+            ) from first
+        return self.values()
+
+    def raise_if_any_failed(self) -> list[T]:
+        """Return the values, or raise the first error (by input order)."""
+        failed = self.errors()
+        if failed:
+            raise failed[0][1]
+        return self.values()
+
+
+async def gather_settled(
+    *awaitables: Awaitable[T], limit: int | None = None, timeout: float | None = None
+) -> SettledResult[T]:
+    """Run awaitables concurrently and return every outcome, never failing early.
+
+    A normal exception in one awaitable does not cancel the others. With ``timeout``
+    (seconds, real time) unfinished awaitables are cancelled and recorded as
+    `TimeoutExpired`; those that already finished keep their results. If the caller is
+    cancelled, every child is cancelled and awaited before `CancelledError` propagates.
+
+    Args:
+        *awaitables: Coroutines, tasks or futures.
+        limit: At most this many run at once (default: all).
+        timeout: Overall time budget in seconds (default: none).
+
+    Raises:
+        ValueError: ``limit`` is not an integer >= 1, or ``timeout`` is not a finite > 0.
+    """
+    if limit is not None:
+        _check_limit(limit)
+    _check_timeout(timeout)
+    sem = asyncio.Semaphore(limit) if limit is not None else None
+
+    async def run(aw: Awaitable[T]) -> T:
+        if sem is None:
+            return await aw
+        async with sem:
+            return await aw
+
+    tasks: list[asyncio.Future[T]] = []
+    timed_out: set[asyncio.Future[T]] = set()
+    try:
+        tasks = [_start(run(aw)) for aw in awaitables]
+        if tasks:
+            _, pending = await asyncio.wait(tasks, timeout=timeout)
+            timed_out = set(pending)
+    finally:
+        await _cancel_and_settle(tasks)
+        for aw in awaitables:  # cancelled before it started: avoid "never awaited"
+            if asyncio.iscoroutine(aw) and inspect.getcoroutinestate(aw) == "CORO_CREATED":
+                aw.close()
+    items: list[SettledItem[T]] = []
+    for i, task in enumerate(tasks):
+        if task in timed_out:
+            err: BaseException | None = TimeoutExpired(
+                f"gather_settled() item {i} unfinished after {timeout}s",
+                seconds=float(timeout or 0),
+            )
+        elif task.cancelled():
+            err = asyncio.CancelledError()
+        else:
+            err = task.exception()
+        if err is not None and not isinstance(err, (Exception, asyncio.CancelledError)):
+            raise err
+        items.append(SettledItem(i, None, err) if err else SettledItem(i, task.result()))
+    return SettledResult(tuple(items))
 
 
 # ---------------------------------------------------------------------------------------

@@ -23,6 +23,9 @@ work with any client, or with your own HTTP code.
 - `response.usage.input_tokens` / `output_tokens` (Anthropic style; cache reads and
   writes are added to the input count, which over- rather than under-counts);
 - `response.usage.prompt_tokens` / `completion_tokens` (OpenAI style);
+- `response.usage_metadata.prompt_token_count` / `candidates_token_count` (Google GenAI /
+  Gemini style; `thoughts_token_count` is added to the output count);
+- `response.usage.inputTokens` / `outputTokens` (AWS Bedrock Converse style);
 - the same keys on a dict;
 - a `usage=` callable you pass, returning a `Usage`, an `(input, output)` tuple or a
   usage mapping.
@@ -113,6 +116,24 @@ Failed calls spend nothing.
 Price lookup uses the longest key the model name starts with (`"m-large"` prices
 `"m-large-2025-01"`), then `"*"`. With a `usd=` limit, a model without a price raises
 `LookupError`, because silently counting it as free would defeat the budget.
+
+### Pluggable price tables
+
+Use `PriceTable` to load model pricing from JSON (file path or string) or build an
+immutable table with overrides, and `register_prices` / `default_prices` / `reset_prices`
+to set process-wide defaults that `Budget(usd=...)` uses whenever `prices=None`:
+
+```python
+from python_wrap.llm import PriceTable, default_prices, register_prices, reset_prices
+
+table = PriceTable.from_json('{"gemini-2.5-flash": [0.15, 0.6], "*": {"input": 2, "output": 8}}')
+custom = table.with_overrides({"gemini-2.5-flash": (0.1, 0.4)})
+assert custom.lookup("gemini-2.5-flash-001") == (0.1, 0.4)
+
+register_prices(custom)
+assert default_prices().lookup("gemini-2.5-flash") == (0.1, 0.4)
+reset_prices()  # clear process-wide defaults (useful in tests)
+```
 
 The `per=` scope picks the counter:
 

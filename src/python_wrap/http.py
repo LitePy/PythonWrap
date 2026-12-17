@@ -1,6 +1,6 @@
 """HTTP client integration: retry policy, httpx transports, requests adapter, generic decorator.
 
-Provisional: may change in a minor release; target 0.5.0.
+Provisional: may change in a minor release.
 
 Everything here is duck-typed or imports its third-party library lazily, so
 ``python_wrap`` keeps zero runtime dependencies. The decision logic lives in two pure
@@ -127,23 +127,26 @@ class HttpRetryPolicy:
     min_delay: float = 0.0
 
     def __post_init__(self) -> None:
-        if self.max_attempts < 1:
+        from python_wrap.retry import _is_real, _validate_hint_options
+
+        if isinstance(self.max_attempts, bool) or not self.max_attempts >= 1:
             raise ValueError(f"max_attempts must be >= 1, got {self.max_attempts!r}")
-        if not self.delay >= 0:
-            raise ValueError(f"delay must be >= 0, got {self.delay!r}")
-        if not self.backoff >= 1:
-            raise ValueError(f"backoff must be >= 1, got {self.backoff!r}")
-        if not self.max_delay >= 0:
-            raise ValueError(f"max_delay must be >= 0, got {self.max_delay!r}")
+        if not _is_real(self.delay) or self.delay < 0:
+            raise ValueError(f"delay must be a finite number >= 0, got {self.delay!r}")
+        if not _is_real(self.backoff) or self.backoff < 1:
+            raise ValueError(f"backoff must be a finite number >= 1, got {self.backoff!r}")
+        if not _is_real(self.max_delay) or self.max_delay < 0:
+            raise ValueError(f"max_delay must be a finite number >= 0, got {self.max_delay!r}")
         if self.jitter not in ("full", "equal") and (
-            isinstance(self.jitter, str)
-            or not isinstance(self.jitter, (int, float))
-            or self.jitter < 0
+            isinstance(self.jitter, str) or not _is_real(self.jitter) or self.jitter < 0
         ):
-            raise ValueError(f"jitter must be >= 0, 'full' or 'equal', got {self.jitter!r}")
-        if not self.max_retry_after >= 0:
-            raise ValueError(f"max_retry_after must be >= 0, got {self.max_retry_after!r}")
-        from python_wrap.retry import _validate_hint_options
+            raise ValueError(
+                f"jitter must be a finite number >= 0, 'full' or 'equal', got {self.jitter!r}"
+            )
+        if not _is_real(self.max_retry_after) or self.max_retry_after < 0:
+            raise ValueError(
+                f"max_retry_after must be a finite number >= 0, got {self.max_retry_after!r}"
+            )
 
         _validate_hint_options(self.hint_jitter, self.min_delay)
         if self.budget is not None and not isinstance(self.budget, RetryBudget):

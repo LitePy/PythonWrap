@@ -11,7 +11,15 @@ from typing import Any
 
 import pytest
 
-from python_wrap.aio import RaceFailed, amap_iter, gather_limit, map_async, race, run_sync
+from python_wrap.aio import (
+    RaceFailed,
+    amap_iter,
+    gather_limit,
+    gather_settled,
+    map_async,
+    race,
+    run_sync,
+)
 from python_wrap.errors import PythonWrapError, TimeoutExpired
 from python_wrap.testing import fast_mode
 
@@ -519,3 +527,126 @@ async def test_run_sync_refuses_inside_a_running_loop() -> None:
             run_sync(add(1, 2))
         with pytest.raises(RuntimeError, match="event loop is running"):
             run_sync(add, 1, 2)
+
+
+# ---------------------------------------------------------------------------------------
+# gather_settled
+# ---------------------------------------------------------------------------------------
+
+
+async def _val(x: int, delay: float = 0) -> int:
+    await asyncio.sleep(delay)
+    return x
+
+
+async def _boom(msg: str = "boom", delay: float = 0) -> int:
+    await asyncio.sleep(delay)
+    raise ValueError(msg)
+
+
+async def test_gather_settled_all_ok() -> None:
+    res = await gather_settled(_val(1, 0.02), _val(2), _val(3))
+    assert res.all_ok and res.any_ok
+    assert res.values() == [1, 2, 3]
+    assert [i.index for i in res.items] == [0, 1, 2]
+    assert res.raise_if_any_failed() == [1, 2, 3]
+    assert res.raise_if_empty() == [1, 2, 3]
+    await assert_no_tasks_left()
+
+
+async def test_gather_settled_mixed_keeps_siblings_running() -> None:
+    res = await gather_settled(_val(1, 0.05), _boom(), _val(3))
+    assert res.values() == [1, 3]
+    assert [i.index for i in res.failed_items] == [1]
+    assert [i.index for i in res.ok_items] == [0, 2]
+    [(idx, err)] = res.errors()
+    assert idx == 1 and isinstance(err, ValueError)
+    assert not res.all_ok and res.any_ok
+    assert res.raise_if_empty() == [1, 3]
+    with pytest.raises(ValueError, match="boom"):
+        res.raise_if_any_failed()
+
+
+async def test_gather_settled_all_failed_and_empty() -> None:
+    res = await gather_settled(_boom("a"), _boom("b"))
+    assert not res.any_ok
+    with pytest.raises(PythonWrapError):
+        res.raise_if_empty()
+    empty = await gather_settled()
+    assert empty.items == () and empty.all_ok
+    with pytest.raises(PythonWrapError):
+        empty.raise_if_empty()
+
+
+async def test_gather_settled_none_value_is_ok() -> None:
+    async def nothing() -> None:
+        return None
+
+    res = await gather_settled(nothing())
+    assert res.all_ok and res.values() == [None]
+
+
+async def test_gather_settled_limit_bounds_concurrency() -> None:
+    active = peak = 0
+
+    async def work(i: int) -> int:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return i
+
+    res = await gather_settled(*(work(i) for i in range(8)), limit=2)
+    assert res.values() == list(range(8))
+    assert peak == 2
+
+
+async def test_gather_settled_timeout_keeps_completed() -> None:
+    cancelled = []
+
+    async def slow() -> int:
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+        return 9
+
+    res = await gather_settled(_val(1), slow(), _boom(), timeout=0.05)
+    assert res.items[0].value == 1
+    assert isinstance(res.items[1].error, TimeoutExpired)
+    assert isinstance(res.items[2].error, ValueError)
+    assert cancelled == [True]
+    await assert_no_tasks_left()
+
+
+async def test_gather_settled_external_cancellation_cleans_up() -> None:
+    cancelled = []
+
+    async def slow(i: int) -> None:
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            cancelled.append(i)
+            raise
+
+    task = asyncio.ensure_future(gather_settled(slow(0), slow(1), limit=1))
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert cancelled == [0]  # the second never started
+    await assert_no_tasks_left()
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, 1.5])
+async def test_gather_settled_rejects_bad_limit(limit: Any) -> None:
+    with pytest.raises(ValueError):
+        await gather_settled(limit=limit)
+
+
+@pytest.mark.parametrize("timeout", [0, -1, True, float("nan"), float("inf")])
+async def test_gather_settled_rejects_bad_timeout(timeout: Any) -> None:
+    with pytest.raises(ValueError):
+        await gather_settled(timeout=timeout)

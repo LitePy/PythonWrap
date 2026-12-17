@@ -15,22 +15,27 @@ otherwise two users who happen to send the same key would share responses.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import io
 import json
 import math
 import uuid
 from collections.abc import Awaitable, Callable, Iterable
+from http import HTTPStatus
 from typing import Any
 
+from python_wrap import _core
 from python_wrap._runtime import seconds
 from python_wrap.coordination import LocalLease
-from python_wrap.errors import BulkheadFull, CircuitOpenError, RateLimitExceeded
+from python_wrap.errors import BulkheadFull, CircuitOpenError, RateLimitExceeded, TimeoutExpired
 from python_wrap.idempotency import MemoryResultStore
 
 __all__ = [
     "IdempotencyMiddleware",
+    "ResilienceMiddleware",
     "WsgiIdempotencyMiddleware",
+    "WsgiResilienceMiddleware",
     "django_response",
     "fastapi_exception_handlers",
     "flask_register_error_handlers",
@@ -155,6 +160,14 @@ class _Core:
         digest.update(body)
         return digest.hexdigest()
 
+    @staticmethod
+    def duplicate() -> tuple[int, list[tuple[str, str]], bytes]:
+        return _problem(
+            400,
+            "Duplicate Idempotency-Key header",
+            "send exactly one Idempotency-Key header",
+        )
+
     def check_key(self, key: str | None) -> tuple[int, list[tuple[str, str]], bytes] | None:
         if key is None:
             if self.required:
@@ -172,7 +185,12 @@ class _Core:
         self, skey: str, fp: str
     ) -> tuple[int, list[tuple[str, str]], bytes] | dict[str, Any] | None:
         """Return a stored record to replay, a 422 problem, or None when unseen."""
-        found = self.store.get(skey)
+        return self.judge(self.store.get(skey), fp)
+
+    @staticmethod
+    def judge(
+        found: Any, fp: str
+    ) -> tuple[int, list[tuple[str, str]], bytes] | dict[str, Any] | None:
         if found is None:
             return None
         if found.get("fp") != fp:
@@ -308,6 +326,9 @@ class IdempotencyMiddleware:
         length: int | None = None
         for name, value in raw_headers:
             if name.lower() == self._header:
+                if key is not None:
+                    await self._respond(send, core.duplicate())
+                    return
                 key = value.decode("latin-1")
             elif name.lower() == b"content-length":
                 try:
@@ -344,20 +365,47 @@ class IdempotencyMiddleware:
         fp = core.fingerprint(body, query)
         skey = core.storage_key(scope, method, str(scope.get("path", "")), key)
 
-        async def run(fn: Callable[..., Any], *args: Any) -> Any:
+        async def op(target: Any, native: str, name: str, *args: Any) -> Any:
+            # Await native async backends directly; sync ones run in a worker thread.
+            fn = getattr(target, native, None)
+            if fn is not None and (
+                not hasattr(target, "engine") or hasattr(target.engine, "sync_engine")
+            ):
+                return await fn(*args)
+            fn = getattr(target, name)
+            if _core.is_async(fn):
+                return await fn(*args)
             return await asyncio.to_thread(fn, *args)
 
-        seen = await run(core.lookup, skey, fp)
+        async def lookup() -> Any:
+            return core.judge(await op(core.store, "aget", "get", skey), fp)
+
+        seen = await lookup()
         if seen is not None:
             parts = seen if isinstance(seen, tuple) else core.replay_parts(seen)
             await self._respond(send, parts)
             return
         token = uuid.uuid4().hex
-        if not await run(core.backend.acquire, skey, token, core.lease_ttl):
+        if not await op(core.backend, "aacquire", "acquire", skey, token, core.lease_ttl):
             await self._respond(send, core.conflict())
             return
+        lost = False
+        renewer: asyncio.Task[None] | None = None
+
+        async def renew_loop() -> None:
+            nonlocal lost
+            while True:
+                await asyncio.sleep(core.lease_ttl / 3)
+                try:
+                    ok = await op(core.backend, "arenew", "renew", skey, token, core.lease_ttl)
+                except Exception:
+                    ok = False
+                if not ok:
+                    lost = True
+                    return
+
         try:
-            seen = await run(core.lookup, skey, fp)
+            seen = await lookup()
             if seen is not None:
                 parts = seen if isinstance(seen, tuple) else core.replay_parts(seen)
                 await self._respond(send, parts)
@@ -391,12 +439,19 @@ class IdempotencyMiddleware:
                         captured.append(part)
                 await send(message)
 
-            await self.app(scope, replay_receive, capture_send)
-            if status and core.should_store(status, captured_size):
+            if hasattr(core.backend, "arenew") or hasattr(core.backend, "renew"):
+                renewer = asyncio.create_task(renew_loop())
+            try:
+                await self.app(scope, replay_receive, capture_send)
+            finally:
+                if renewer is not None:
+                    renewer.cancel()
+                    await asyncio.gather(renewer, return_exceptions=True)
+            if status and not lost and core.should_store(status, captured_size):
                 value = core.record(fp, status, headers, b"".join(captured))
-                await run(core.save, skey, value)
+                await op(core.store, "aset", "set", skey, value, core.ttl)
         finally:
-            await asyncio.shield(run(core.backend.release, skey, token))
+            await asyncio.shield(op(core.backend, "arelease", "release", skey, token))
 
 
 # --------------------------------------------------------------------------- WSGI
@@ -518,6 +573,9 @@ class WsgiIdempotencyMiddleware:
             return self.app(environ, start_response)  # type: ignore[no-any-return]
         key = environ.get(self._environ_key)
         key = None if key is None else str(key)
+        # Servers join repeated headers with commas, so a comma means duplicates.
+        if key is not None and "," in key:
+            return self._respond(start_response, core.duplicate())
         problem = core.check_key(key)
         if problem is not None:
             return self._respond(start_response, problem)
@@ -569,6 +627,230 @@ class WsgiIdempotencyMiddleware:
             return [payload]
         finally:
             core.backend.release(skey, token)
+
+
+# --------------------------------------------------------------------------- resilience
+
+
+class _Resilience:
+    """Settings and decisions shared by the ASGI and WSGI resilience wrappers."""
+
+    def __init__(
+        self,
+        bulkhead: Any,
+        drain: bool | Any,
+        timeout: float | None,
+        trust_deadline: bool,
+        echo_request_id: bool,
+        expose_errors: bool,
+    ) -> None:
+        if drain is True:
+            from python_wrap.lifecycle import shutdown
+
+            drain = shutdown
+        self.bulkhead, self.drain = bulkhead, drain or None
+        self.timeout, self.trust = timeout, trust_deadline
+        self.echo, self.expose = echo_request_id, expose_errors
+
+    def draining(self) -> bool:
+        return self.drain is not None and bool(self.drain.shutting_down)
+
+    def drain_parts(self) -> tuple[int, list[tuple[str, str]], bytes]:
+        return _problem(
+            503, "Service Unavailable", "the service is shutting down", {"Retry-After": "5"}
+        )
+
+    def admit(self, enter: str) -> Any:
+        """The bulkhead as a context manager; a limiter's `acquire()` yields a `Permit`."""
+        b = self.bulkhead
+        if b is None:
+            return contextlib.nullcontext()
+        return b if hasattr(b, enter) else b.acquire()
+
+    def context(self, headers: Any) -> Any:
+        from python_wrap.propagation import incoming_context
+
+        return incoming_context(headers, budget=self.timeout, trust_deadline=self.trust)
+
+    def echo_header(
+        self, request_id: str | None, headers: list[tuple[str, str]]
+    ) -> list[tuple[str, str]]:
+        from python_wrap.propagation import header_names
+
+        name = header_names()[0]
+        if (
+            not self.echo
+            or request_id is None
+            or any(k.lower() == name.lower() for k, _ in headers)
+        ):
+            return headers
+        return [*headers, (name, request_id)]
+
+    def error_parts(
+        self, exc: BaseException, admitted: bool
+    ) -> tuple[int, list[tuple[str, str]], bytes] | None:
+        """Problem response for ``exc``, or `None` to let it propagate."""
+        rejected = isinstance(exc, BulkheadFull) and not admitted  # our own bulkhead said no
+        if not (self.expose or rejected):
+            return None
+        if isinstance(exc, TimeoutExpired):
+            return _problem(504, "Gateway Timeout", _UNAVAILABLE_DETAIL, {"Retry-After": "1"})
+        if not isinstance(exc, _HANDLED):
+            return None
+        status, headers, body = problem_response(exc)
+        return status, [*headers.items(), ("Content-Length", str(len(body)))], body
+
+
+class ResilienceMiddleware:
+    """ASGI middleware: request context, deadline, load shedding, drain and error mapping.
+
+    Args:
+        app: The wrapped ASGI application. Non-HTTP scopes (``lifespan``,
+            ``websocket``) pass straight through.
+        bulkhead: Optional `Bulkhead` or `AdaptiveLimiter` guarding each request; a
+            rejection becomes a 503 ``problem+json``.
+        drain: ``True`` for the default `python_wrap.lifecycle.shutdown`, or a custom
+            `ShutdownManager`; while it is draining requests get 503 + ``Retry-After: 5``.
+        timeout: Default per-request deadline budget in seconds.
+        trust_deadline: Honour a client ``X-Request-Deadline`` (clamped to ``timeout``).
+        echo_request_id: Add the bound request-id header to the response if missing.
+        expose_errors: Map uncaught `RateLimitExceeded`, `CircuitOpenError`,
+            `BulkheadFull` and `TimeoutExpired` to ``problem+json`` (only before the
+            response has started).
+
+    Example:
+        >>> async def app(scope, receive, send): ...
+        >>> wrapped = ResilienceMiddleware(app, timeout=5, drain=True)
+    """
+
+    def __init__(
+        self,
+        app: Any,
+        *,
+        bulkhead: Any = None,
+        drain: bool | Any = False,
+        timeout: float | None = None,
+        trust_deadline: bool = False,
+        echo_request_id: bool = True,
+        expose_errors: bool = True,
+    ) -> None:
+        self.app = app
+        self._r = _Resilience(
+            bulkhead, drain, timeout, trust_deadline, echo_request_id, expose_errors
+        )
+
+    @staticmethod
+    async def _send_parts(send: Any, parts: tuple[int, list[tuple[str, str]], bytes]) -> None:
+        status, headers, body = parts
+        out = [(k.lower().encode("latin-1"), v.encode("latin-1")) for k, v in headers]
+        await send({"type": "http.response.start", "status": status, "headers": out})
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(
+        self,
+        scope: dict[str, Any],
+        receive: Callable[[], Awaitable[dict[str, Any]]],
+        send: Callable[[dict[str, Any]], Awaitable[None]],
+    ) -> None:
+        r = self._r
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        if r.draining():
+            await self._send_parts(send, r.drain_parts())
+            return
+        state: dict[str, Any] = {"started": False, "rid": None, "admitted": False}
+
+        async def wrapped_send(message: dict[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                state["started"] = True
+                pairs = [
+                    (k.decode("latin-1"), v.decode("latin-1"))
+                    for k, v in message.get("headers", [])
+                ]
+                pairs = r.echo_header(state["rid"], pairs)
+                message = {
+                    **message,
+                    "headers": [(k.encode("latin-1"), v.encode("latin-1")) for k, v in pairs],
+                }
+            await send(message)
+
+        try:
+            with r.context(scope.get("headers", [])) as ctx:
+                state["rid"] = ctx.request_id
+                async with r.admit("__aenter__"):
+                    state["admitted"] = True
+                    await self.app(scope, receive, wrapped_send)
+        except Exception as exc:
+            parts = None if state["started"] else r.error_parts(exc, state["admitted"])
+            if parts is None:
+                raise
+            await self._send_parts(wrapped_send, parts)
+
+
+class WsgiResilienceMiddleware:
+    """WSGI counterpart of `ResilienceMiddleware` with the same options and semantics.
+
+    Example:
+        >>> def app(environ, start_response): ...
+        >>> wrapped = WsgiResilienceMiddleware(app, timeout=5, drain=True)
+    """
+
+    def __init__(
+        self,
+        app: Any,
+        *,
+        bulkhead: Any = None,
+        drain: bool | Any = False,
+        timeout: float | None = None,
+        trust_deadline: bool = False,
+        echo_request_id: bool = True,
+        expose_errors: bool = True,
+    ) -> None:
+        self.app = app
+        self._r = _Resilience(
+            bulkhead, drain, timeout, trust_deadline, echo_request_id, expose_errors
+        )
+
+    def __call__(
+        self, environ: dict[str, Any], start_response: Callable[..., Any]
+    ) -> Iterable[bytes]:
+        r = self._r
+        if r.draining():
+            _, headers, body = r.drain_parts()
+            start_response("503 Service Unavailable", headers)
+            return [body]
+        state: dict[str, Any] = {"started": False, "rid": None, "admitted": False}
+        headers_in = [
+            (k[5:].replace("_", "-"), str(v)) for k, v in environ.items() if k.startswith("HTTP_")
+        ]
+
+        def wrapped_start(status: str, headers: list[tuple[str, str]], exc_info: Any = None) -> Any:
+            state["started"] = True
+            return start_response(status, r.echo_header(state["rid"], list(headers)), exc_info)
+
+        def run() -> Iterable[bytes]:
+            try:
+                with r.context(headers_in) as ctx:
+                    state["rid"] = ctx.request_id
+                    with r.admit("__enter__"):
+                        state["admitted"] = True
+                        result = self.app(environ, wrapped_start)
+                        try:
+                            yield from result
+                        finally:
+                            close = getattr(result, "close", None)
+                            if close is not None:
+                                close()
+            except Exception as exc:
+                parts = None if state["started"] else r.error_parts(exc, state["admitted"])
+                if parts is None:
+                    raise
+                code, headers, body = parts
+                start_response(f"{code} {HTTPStatus(code).phrase}", headers)
+                yield body
+
+        return run()
 
 
 # --------------------------------------------------------------------------- rate limits

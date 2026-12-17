@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import copy
 import datetime
 import functools
 import inspect
@@ -82,6 +83,11 @@ class RetryState:
     result: Any = None
 
 
+def _is_real(value: Any) -> bool:
+    """A finite int/float that is not a bool."""
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
 def _validate(
     max_attempts: int | None,
     delay: float,
@@ -92,21 +98,29 @@ def _validate(
     hint_jitter: float | None = None,
     min_delay: float = 0.0,
 ) -> None:
-    if max_attempts is not None and max_attempts < 1:
+    if max_attempts is not None and (isinstance(max_attempts, bool) or max_attempts < 1):
         raise ValueError(f"max_attempts must be >= 1 or None, got {max_attempts!r}")
-    if delay < 0:
-        raise ValueError(f"delay must be >= 0, got {delay!r}")
-    if backoff < 1:
-        raise ValueError(f"backoff must be >= 1, got {backoff!r}")
+    if not _is_real(delay) or delay < 0:
+        raise ValueError(f"delay must be a finite number >= 0, got {delay!r}")
+    if not _is_real(backoff) or backoff < 1:
+        raise ValueError(f"backoff must be a finite number >= 1, got {backoff!r}")
     if jitter not in ("full", "equal") and (
-        isinstance(jitter, str) or not isinstance(jitter, (int, float)) or jitter < 0
+        isinstance(jitter, str) or not _is_real(jitter) or jitter < 0
     ):
-        raise ValueError(f"jitter must be >= 0, 'full' or 'equal', got {jitter!r}")
-    if max_delay is not None and max_delay < 0:
-        raise ValueError(f"max_delay must be >= 0, got {max_delay!r}")
-    if max_time is not None and max_time < 0:
-        raise ValueError(f"max_time must be >= 0 or None, got {max_time!r}")
+        raise ValueError(f"jitter must be a finite number >= 0, 'full' or 'equal', got {jitter!r}")
+    if max_delay is not None and (not _is_real(max_delay) or max_delay < 0):
+        raise ValueError(f"max_delay must be a finite number >= 0, got {max_delay!r}")
+    if max_time is not None and (not _is_real(max_time) or max_time < 0):
+        raise ValueError(f"max_time must be a finite number >= 0 or None, got {max_time!r}")
     _validate_hint_options(hint_jitter, min_delay)
+
+
+def _detached(exc: BaseException) -> BaseException:
+    """A copy of ``exc`` without ``__traceback__``/``__cause__``/``__context__``."""
+    try:
+        return copy.copy(exc).with_traceback(None)
+    except Exception:
+        return RuntimeError(f"{type(exc).__name__}: {exc}")
 
 
 def _validate_hint_options(hint_jitter: float | None, min_delay: float) -> None:
@@ -170,7 +184,9 @@ class RetryStats:
         budget_exhausted: Calls among `gave_up` that stopped because the shared
             `RetryBudget` refused another retry.
         total_sleep: Seconds spent waiting between attempts.
-        last_exception: The most recent exception a retried attempt raised, if any.
+        last_exception: The most recent exception a retried attempt raised, if any. It is
+            a traceback-free copy (same type, args and attributes, not the same object), so
+            the stats do not keep the failed call's stack frames alive.
     """
 
     def __init__(self) -> None:
@@ -943,7 +959,7 @@ class _Engine:
 
     def _record(self, exc: BaseException) -> None:
         with self.stats._lock:
-            self.stats.last_exception = exc
+            self.stats.last_exception = _detached(exc)
 
     def _run_hook(self, state: RetryState) -> None:
         """Run `on_retry`; a failing hook must never replace the original outcome."""

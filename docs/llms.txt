@@ -24,7 +24,7 @@ Install with `pip install python-wrap` (Python 3.10+, no runtime dependencies). 
 - [Developer tools](https://pythonwrap.readthedocs.io/features/devtools/): Tools for evolving an API, faking data, and keeping decorator stacks tidy: `deprecate`, `mock_data`, `compose`, `wrap_methods` and `no_debug`.
 - [Configuration](https://pythonwrap.readthedocs.io/features/configuration/): Repeating `retry(max_attempts=5, delay=0.5, ...)` or `redact=(...)` on every decorator is how defaults drift.
 - [Dynamic switches](https://pythonwrap.readthedocs.io/features/switches/): Disable a misbehaving integration without rebuilding its decorator stack.
-- [Web helpers](https://pythonwrap.readthedocs.io/features/web-helpers/): Server-side helpers for HTTP services: safe POST retries with an `Idempotency-Key` header, and standards-shaped responses when a rate limit, circuit breaker or bulkhead rejects...
+- [Web helpers](https://pythonwrap.readthedocs.io/features/web-helpers/): Server-side helpers for HTTP services: one-line ASGI/WSGI resilience middleware (`ResilienceMiddleware`, `WsgiResilienceMiddleware`), safe POST retries with an `Idempotency-Key`...
 
 ## Features: Resilience
 
@@ -168,6 +168,7 @@ Install with `pip install python-wrap` (Python 3.10+, no runtime dependencies). 
 
 - [Concurrency](https://pythonwrap.readthedocs.io/api/concurrency/): Concurrency and flow-control decorators.
 - [Async helpers](https://pythonwrap.readthedocs.io/api/aio/): Small asyncio helpers that every async project ends up writing.
+- [Streaming](https://pythonwrap.readthedocs.io/api/streaming/): Resilience for generators and streams.
 - [Bulkhead](https://pythonwrap.readthedocs.io/api/bulkhead/): Bulkheads: cap how many calls run at once, and how many may queue for a slot.
 - [Adaptive limits](https://pythonwrap.readthedocs.io/api/adaptive/): Adaptive concurrency limits and per-key limiter pools.
 - [Graceful shutdown](https://pythonwrap.readthedocs.io/api/lifecycle/): Graceful shutdown: stop, flush and drain everything in one ordered pass.

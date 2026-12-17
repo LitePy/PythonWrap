@@ -370,6 +370,10 @@ class _Tracker:
             self.committed = True
             self.text_parts.append(event)
             return event
+        if _field(event, "candidates") is not None or (
+            _field(_field(event, "usage_metadata"), "prompt_token_count") is not None
+        ):
+            return self._gemini(event)
         if _field(event, "usage_metadata") is not None or _field(event, "type") == "AIMessageChunk":
             return self._langchain(event)
         kind = _field(event, "type")
@@ -491,6 +495,37 @@ class _Tracker:
                         self.open[index].arguments += piece
             if _field(choice, "finish_reason") is not None:
                 self.finish_all()
+        return "".join(added)
+
+    def _gemini(self, chunk: Any) -> str:
+        """A Google GenAI chunk: text in ``candidates[].content.parts``, usage cumulative."""
+        usage = read_usage({"usage_metadata": _field(chunk, "usage_metadata")})
+        if usage is not None:
+            self.usage.update(input_tokens=usage.input_tokens, output_tokens=usage.output_tokens)
+        name = _field(chunk, "model_version")
+        if isinstance(name, str) and name:
+            self.model = name
+        added: list[str] = []
+        for candidate in _field(chunk, "candidates") or ():
+            for part in _field(_field(candidate, "content"), "parts") or ():
+                call = _field(part, "function_call")
+                if call is not None:
+                    self.committed = True
+                    args = _field(call, "args")
+                    self.completed.append(
+                        StreamedToolCall(
+                            _field(call, "id"),
+                            _field(call, "name"),
+                            json.dumps(args if args is not None else {}, default=str),
+                            len(self.completed),
+                        )
+                    )
+                text = _field(part, "text")
+                if isinstance(text, str) and text:
+                    self.committed = True
+                    if not _field(part, "thought"):
+                        self.text_parts.append(text)
+                        added.append(text)
         return "".join(added)
 
     def _langchain(self, chunk: Any) -> str:

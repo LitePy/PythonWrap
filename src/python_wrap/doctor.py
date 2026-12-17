@@ -16,6 +16,7 @@ Nothing is called: only configuration attributes are read.
 Command line::
 
     python -m python_wrap doctor package.module:function [--non-idempotent] [--multiprocess]
+        [--format text|json|sarif]
 """
 
 from __future__ import annotations
@@ -24,16 +25,42 @@ import argparse
 import importlib
 import inspect
 import itertools
+import json
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from python_wrap.policy import ROLES, Policy
 
-__all__ = ["Finding", "Layer", "Report", "doctor", "explain", "main"]
+__all__ = ["Finding", "Layer", "Report", "doctor", "explain", "main", "reports_to_sarif"]
 
 _LAYER_ATTR = "__python_wrap_layer__"
+
+_SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
+_SARIF_INFO_URI = "https://github.com/LitePy/PythonWrap"
+
+_RULE_METADATA: dict[str, tuple[str, str]] = {
+    "PW001": ("error", "Retry has neither max_attempts nor max_time."),
+    "PW002": ("error", "Retry wraps a non-idempotent operation."),
+    "PW003": ("warning", "Retry catches every Exception without retry_if."),
+    "PW004": ("warning", "Retry without a per-attempt timeout."),
+    "PW005": ("warning", "Per-attempt timeout is not shorter than retry max_time."),
+    "PW006": ("warning", "Resilience layers are stacked out of canonical order."),
+    "PW007": ("warning", "Stack has duplicate retry or circuit breaker layers."),
+    "PW008": ("warning", "Retry has no RetryBudget."),
+    "PW009": ("warning", "Sync timeout cannot preemptively stop work in this environment."),
+    "PW010": ("warning", "Sync SIGALRM timeout conflicts with an existing SIGALRM handler."),
+    "PW011": ("warning", "Unbounded memoize on a method keys the cache on self."),
+    "PW012": ("warning", "Per-process limit has no shared backend under multiprocess execution."),
+    "PW016": ("error", "Side-effect tool is retried without deduplication."),
+    "PW017": ("warning", "Agent run has no RunGuard limits."),
+    "PW022": ("warning", "Shared-store memoize key includes unannotated or unstable types."),
+    "PW024": ("warning", "Retry has no backoff or jitter."),
+    "PW025": ("warning", "Retry catches every Exception with no retry_if or retry_if_result."),
+    "PW026": ("warning", "Shared-store memoize uses plain pickle serialization."),
+}
 
 
 @dataclass(frozen=True)
@@ -49,6 +76,13 @@ class Layer:
 
     role: str
     settings: Mapping[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable representation of this layer."""
+        return {
+            "role": self.role,
+            "settings": {str(key): _json_safe(value) for key, value in self.settings.items()},
+        }
 
     def __str__(self) -> str:
         shown = ", ".join(
@@ -73,6 +107,14 @@ class Finding:
     severity: str
     message: str
 
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable representation of this finding."""
+        return {
+            "code": self.code,
+            "severity": self.severity,
+            "message": self.message,
+        }
+
     def __str__(self) -> str:
         return f"{self.severity.upper()} {self.code}: {self.message}"
 
@@ -90,11 +132,28 @@ class Report:
     target: str
     layers: tuple[Layer, ...]
     findings: tuple[Finding, ...]
+    location: tuple[str, int] | None = None
 
     @property
     def ok(self) -> bool:
         """True when no finding has severity ``"error"``."""
         return not any(item.severity == "error" for item in self.findings)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable dictionary for this report."""
+        data: dict[str, Any] = {
+            "target": self.target,
+            "ok": self.ok,
+            "layers": [layer.to_dict() for layer in self.layers],
+            "findings": [finding.to_dict() for finding in self.findings],
+        }
+        if self.location is not None:
+            data["location"] = {"file": self.location[0], "line": self.location[1]}
+        return data
+
+    def to_sarif(self) -> dict[str, Any]:
+        """Return a SARIF 2.1.0 log dictionary for this report."""
+        return reports_to_sarif([self])
 
     def __str__(self) -> str:
         lines = [f"{self.target}:"]
@@ -113,6 +172,114 @@ def _fmt(value: Any) -> str:
     if isinstance(value, float):
         return f"{value:g}"
     return repr(value)
+
+
+def _json_safe(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, type):
+        return value.__name__
+    if isinstance(value, Mapping):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_json_safe(item) for item in value]
+    return repr(value)
+
+
+def _location(func: Any) -> tuple[str, int] | None:
+    """Return ``(file_path, start_line)`` for a function when source is available."""
+    try:
+        unwrapped = inspect.unwrap(func)
+        path = inspect.getsourcefile(unwrapped)
+        if not path:
+            return None
+        _, line = inspect.getsourcelines(unwrapped)
+    except (OSError, TypeError, ValueError):
+        return None
+    return (path, line)
+
+
+def _sarif_level(severity: str) -> str:
+    level = severity.lower()
+    if level in {"error", "warning", "note"}:
+        return level
+    if level == "info":
+        return "note"
+    return "warning"
+
+
+def _sarif_uri(path: str) -> str:
+    candidate = Path(path)
+    try:
+        return candidate.resolve().relative_to(Path.cwd().resolve()).as_posix()
+    except (OSError, ValueError):
+        return candidate.as_posix()
+
+
+def reports_to_sarif(reports: Sequence[Report]) -> dict[str, Any]:
+    """Convert one or more `Report` objects into a SARIF 2.1.0 log dictionary."""
+    from python_wrap import __version__
+
+    rules_by_id: dict[str, dict[str, Any]] = {
+        code: {
+            "id": code,
+            "shortDescription": {"text": description},
+            "defaultConfiguration": {"level": _sarif_level(level)},
+        }
+        for code, (level, description) in _RULE_METADATA.items()
+    }
+    results: list[dict[str, Any]] = []
+    for report in reports:
+        if report.location is not None:
+            file_path, line = report.location
+            location: dict[str, Any] = {
+                "physicalLocation": {
+                    "artifactLocation": {"uri": _sarif_uri(file_path)},
+                    "region": {"startLine": line},
+                },
+                "logicalLocations": [
+                    {"fullyQualifiedName": report.target, "kind": "function"},
+                ],
+            }
+        else:
+            location = {
+                "logicalLocations": [
+                    {"fullyQualifiedName": report.target},
+                ],
+            }
+        for finding in report.findings:
+            level = _sarif_level(finding.severity)
+            if finding.code not in rules_by_id:
+                rules_by_id[finding.code] = {
+                    "id": finding.code,
+                    "shortDescription": {"text": finding.message.split(":", 1)[0]},
+                    "defaultConfiguration": {"level": level},
+                }
+            results.append(
+                {
+                    "ruleId": finding.code,
+                    "level": level,
+                    "message": {"text": f"{report.target}: {finding.message}"},
+                    "locations": [location],
+                }
+            )
+    return {
+        "$schema": _SARIF_SCHEMA,
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "python-wrap",
+                        "version": __version__,
+                        "informationUri": _SARIF_INFO_URI,
+                        "rules": [rules_by_id[code] for code in sorted(rules_by_id)],
+                    }
+                },
+                "results": results,
+            }
+        ],
+    }
 
 
 def _layer(obj: Any, role: str | None = None) -> Layer:
@@ -574,7 +741,8 @@ def doctor(
         assert report.ok
         ```
     """
-    current: Any = getattr(func, "__func__", func)
+    start: Any = getattr(func, "__func__", func)
+    current: Any = start
     name = getattr(current, "__qualname__", repr(current))
     layers: list[Layer] = []
     seen: set[int] = set()
@@ -585,7 +753,12 @@ def doctor(
         elif callable(getattr(current, "cache_info", None)):
             layers.append(Layer("cache", _cache_settings(current)))
         current = getattr(current, "__wrapped__", None)
-    return Report(name, tuple(layers), _check(layers, idempotent, multiprocess))
+    return Report(
+        name,
+        tuple(layers),
+        _check(layers, idempotent, multiprocess),
+        location=_location(start),
+    )
 
 
 def _resolve(spec: str) -> Any:
@@ -616,15 +789,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="the targets run in several worker processes (flag limits kept per process)",
     )
     parser.add_argument("--strict", action="store_true", help="exit 1 on warnings too")
+    parser.add_argument(
+        "--format",
+        choices=("text", "json", "sarif"),
+        default="text",
+        help="output format: text (default), json, or sarif (SARIF 2.1.0)",
+    )
     args = parser.parse_args(argv)
     if "" not in sys.path:
         sys.path.insert(0, "")
     status = 0
+    reports: list[Report] = []
     for spec in args.targets:
         report = explain(
             _resolve(spec), idempotent=not args.non_idempotent, multiprocess=args.multiprocess
         )
-        print(report)
+        reports.append(report)
         if not report.ok or (args.strict and report.findings):
             status = 1
+    if args.format == "text":
+        for report in reports:
+            print(report)
+    elif args.format == "json":
+        print(
+            json.dumps(
+                {"ok": status == 0, "reports": [report.to_dict() for report in reports]},
+                indent=2,
+            )
+        )
+    else:
+        print(json.dumps(reports_to_sarif(reports), indent=2))
     return status

@@ -2,8 +2,8 @@
 
 Commands:
 
-* ``doctor TARGET...``: explain resilience stacks and flag risky combinations
-  (see `python_wrap.doctor`).
+* ``doctor [--format text|json|sarif] TARGET...``: explain resilience stacks and
+  flag risky combinations (see `python_wrap.doctor`).
 * ``migrate PATH...``: rewrite tenacity/backoff decorators to python-wrap
   (see `python_wrap.migrate`).
 * ``api [SYMBOL | search WORDS...] [--json]``: the public API index
