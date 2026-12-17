@@ -299,7 +299,7 @@ if TYPE_CHECKING:
         validate_args,
     )
 
-__version__ = "0.6.0b2"
+__version__ = "0.6.0"
 
 # A library must never configure logging; this only silences "no handler" warnings.
 logging.getLogger("python_wrap").addHandler(logging.NullHandler())
