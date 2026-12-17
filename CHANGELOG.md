@@ -10,6 +10,12 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-17
+
+First final release of the 0.6 line. No code changes since 0.6.0b2; see 0.6.0b2 and 0.6.0b1
+below for everything that changed since 0.4.0.
+
+
 ## [0.6.0b2] - 2026-12-15
 
 ### Added
