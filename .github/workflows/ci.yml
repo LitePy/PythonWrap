@@ -16,6 +16,7 @@ on:
     branches: [main, 'fix/**', 'release/**']
   pull_request:
   workflow_dispatch:
+  workflow_call: # release.yml runs this suite before publishing
 
 # A force-push should not leave the previous run burning minutes on a dead commit.
 concurrency:

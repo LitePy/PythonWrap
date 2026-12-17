@@ -24,18 +24,9 @@ was removed; revoke the token it used at <https://pypi.org/manage/account/token/
    `python-wrap`, and environment name `testpypi`.
 
 3. **Create the GitHub environments** in the repository under Settings, Environments:
-   `pypi` and `testpypi`. Add yourself as a required reviewer on `pypi` so every real
+   `pypi` and `testpypi`. Under `pypi`, "Deployment branches and tags" must allow the
+   `main` branch and `v*` tags. Add yourself as a required reviewer on `pypi` so every real
    upload waits for one click.
-
-## Active release branch
-
-Use `release/0.6.0` for the combined release. It carries the fixes and features
-from the earlier 0.4.2 and 0.5.0 preparation branches, along with the 0.6.0 API
-removals. Its changelog compares the beta with the published `v0.4.0` tag.
-
-Before publishing a build that includes the removals, verify the compatibility
-window in the [deprecation policy](docs/project/stability.md#deprecation-policy).
-That window is measured from the release that actually shipped the deprecation.
 
 ## Every release
 
@@ -60,29 +51,17 @@ That window is measured from the release that actually shipped the deprecation.
 
    The default `pytest` run includes the `tests/e2e/` happy-path scenarios.
 
-4. **Merge to `main`**, after local checks and release-branch CI pass. Wait for CI and
-   the docs workflow on the merged commit before creating a release tag. The Redis integration job is
-   required for 0.3.0; the release workflow repeats its real-server gate before any
-   upload, so a skipped local Redis run cannot approve a publication.
-5. **Rehearse (recommended for a big release).** Tag a pre-release such as `v0.3.0rc1`
-   (after setting `__version__ = "0.3.0rc1"`). Every tagged version is published to
-   TestPyPI and installed back from that index
-   in a clean environment. Pre-releases (`a`, `b`, `rc`, `.dev`) stop there; final
-   versions continue to PyPI only after this verification succeeds. A version can never
-   be reused on PyPI, so this is cheap insurance.
-6. **Tag and push.**
-
-   ```bash
-   git tag -a v0.3.0 -m "python-wrap 0.3.0"
-   git push origin v0.3.0
-   ```
-
-   The workflow refuses a tag that disagrees with `__version__`, builds, checks the
-   wheel, uploads to TestPyPI and verifies the installed package, and then waits for
-   your approval of the `pypi` environment. After you approve, it uploads the same
-   artifacts to PyPI with attestations, verifies an installation from PyPI, and creates
-   the GitHub release with the files attached. `workflow_dispatch` only builds and
-   verifies artifacts; it never uploads.
+4. **Merge to `main`**, after local checks and release-branch CI pass. **The merge
+   releases.** When `__version__` has no `v<version>` tag yet, `release.yml` runs the full
+   CI suite, builds, checks the wheel, uploads to TestPyPI and verifies the installed
+   package. A final version then waits for your approval of the `pypi` environment,
+   uploads the same artifacts to PyPI with attestations and verifies an installation
+   from PyPI. Last, it creates the tag and the GitHub release with the files attached.
+5. **Pre-releases** (`a`, `b`, `rc`) stop after TestPyPI. Merge one first to rehearse a big
+   release; a version can never be reused on PyPI.
+6. **No release.** A merge that keeps an already-tagged version, or a `.dev` version, only
+   builds. Pushing a `v<version>` tag by hand still releases it. `workflow_dispatch` only
+   builds and verifies artifacts; it never uploads.
 7. **Smoke-test** from a fresh directory:
 
    ```bash
