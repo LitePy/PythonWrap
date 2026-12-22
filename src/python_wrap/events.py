@@ -53,8 +53,16 @@ EVENT_NAMES: Mapping[str, str] = MappingProxyType(
         "circuit.rejected": (
             "A call was refused because the circuit is open. Fields: retry_after (float seconds)."
         ),
+        "circuit.would_reject": (
+            "Shadow mode: an open circuit would have refused this call, but it ran. "
+            "Fields: retry_after (float seconds)."
+        ),
         "rate_limit.rejected": (
             "A call was refused by a rate limiter. Fields: retry_after (float seconds)."
+        ),
+        "rate_limit.would_reject": (
+            "Shadow mode: a rate limiter would have refused this call, but it ran. "
+            "Fields: retry_after (float seconds)."
         ),
         "rate_limit.waited": (
             "A call was delayed by a rate limiter. Fields: seconds (float, time waited)."
@@ -74,6 +82,10 @@ EVENT_NAMES: Mapping[str, str] = MappingProxyType(
         ),
         "bulkhead.rejected": (
             "A call was refused because the bulkhead is full. Fields: active (int), waiting (int)."
+        ),
+        "bulkhead.would_reject": (
+            "Shadow mode: the bulkhead was full and would have refused this call, but it ran. "
+            "Fields: active (int), waiting (int)."
         ),
         "periodic.run": (
             "A background run of a periodic function finished. function is its name. "

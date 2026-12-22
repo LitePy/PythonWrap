@@ -34,11 +34,12 @@ P2 = ParamSpec("P2")
 class _Pool:
     """Counters for one semaphore (the threads' one, or one event loop's)."""
 
-    __slots__ = ("active", "waiting")
+    __slots__ = ("active", "overflow", "waiting")
 
     def __init__(self) -> None:
         self.active = 0
         self.waiting = 0
+        self.overflow = 0  # shadow mode: calls admitted without a permit
 
 
 class _AsyncPool(_Pool):
@@ -103,6 +104,9 @@ class Bulkhead:
             limit, `0` means never wait (fail fast when full).
         timeout: Maximum seconds to wait for a slot; `None` waits forever.
         name: Label used in error messages and `repr`.
+        shadow: Audit-only mode: a call that finds the bulkhead full runs anyway (no
+            waiting, no error) and emits ``bulkhead.would_reject`` instead. Not
+            available with a shared ``backend``.
 
     Raises:
         ValueError: An argument is out of range.
@@ -145,7 +149,10 @@ class Bulkhead:
         slot_idle: float = 0,
         on_backend_error: str | None = None,
         retry_backend_after: float = 1.0,
+        shadow: bool = False,
     ) -> None:
+        if shadow and backend is not None:
+            raise ValueError("shadow is not supported with a shared backend")
         if isinstance(max_concurrent, bool) or not isinstance(max_concurrent, int):
             raise ValueError(f"max_concurrent must be an integer, got {max_concurrent!r}")
         if max_concurrent < 1:
@@ -177,6 +184,7 @@ class Bulkhead:
         self.max_waiting = max_waiting
         self.timeout = timeout
         self.name = name
+        self.shadow = bool(shadow)
         self._lock = _fork.ForkSafeLock()
         self._thread_semaphore = threading.BoundedSemaphore(max_concurrent)
         self._thread_pool = _Pool()
@@ -227,6 +235,22 @@ class Bulkhead:
             f"{label} is full: {why}", name=self.name, max_concurrent=self.max_concurrent
         )
 
+    def _overflow(self, pool: _Pool) -> None:
+        """Shadow mode: admit a call that found the bulkhead full, and report it."""
+        with self._lock:
+            active, waiting = pool.active, pool.waiting
+            pool.overflow += 1
+            pool.active += 1
+        _core.emit("bulkhead.would_reject", self.name or "bulkhead", active=active, waiting=waiting)
+
+    def _spare_permit(self, pool: _Pool) -> bool:
+        """Shadow mode: True if this release pays back an overflow call (no permit to free)."""
+        with self._lock:
+            if pool.overflow > 0:
+                pool.overflow -= 1
+                return True
+        return False
+
     def _start_waiting(self, pool: _Pool) -> None:
         with self._lock:
             active, waiting = pool.active, pool.waiting
@@ -272,6 +296,9 @@ class Bulkhead:
         pool = self._thread_pool
         semaphore = self._thread_semaphore
         if not semaphore.acquire(blocking=False):
+            if self.shadow:
+                self._overflow(pool)
+                return
             self._start_waiting(pool)
             try:
                 if self.timeout is None:
@@ -293,6 +320,8 @@ class Bulkhead:
         # right away never sees more than `max_concurrent` active.
         pool = self._thread_pool
         self._exit(pool)
+        if self._spare_permit(pool):
+            return
         try:
             self._thread_semaphore.release()  # ValueError if nothing was acquired
         except ValueError:
@@ -340,6 +369,9 @@ class Bulkhead:
         pool = self._loop_pool()
         semaphore = pool.semaphore
         if semaphore.locked():
+            if self.shadow:
+                self._overflow(pool)
+                return
             self._start_waiting(pool)
             try:
                 if self.timeout is None:
@@ -358,6 +390,8 @@ class Bulkhead:
             raise RuntimeError("use async with bulkhead for a shared backend")
         pool = self._loop_pool()
         self._exit(pool)
+        if self._spare_permit(pool):
+            return
         pool.semaphore.release()
 
     async def __aenter__(self) -> Bulkhead:

@@ -158,6 +158,8 @@ class RateLimiter:
         backend: A shared window such as `python_wrap.quotas.RedisWindow` (called in a
             worker thread from async code) or `python_wrap.quotas.AsyncRedisWindow`
             (awaited on the event loop; such a limiter only works in ``async def`` code).
+        shadow: Audit-only mode: a call over the limit is let through at once (no error,
+            no wait) and emits ``rate_limit.would_reject(retry_after)`` instead.
 
     Raises:
         TypeError: If no limit is given, or only one of ``calls`` and ``period``.
@@ -197,6 +199,7 @@ class RateLimiter:
         block: bool = False,
         name: str | None = None,
         backend: Any = None,
+        shadow: bool = False,
     ) -> None:
         if backend is not None and calls is None and limits is None:
             calls, period = backend.calls, backend.period
@@ -207,6 +210,7 @@ class RateLimiter:
         if backend is not None and self.limits != ((backend.calls, backend.period),):
             raise ValueError("limiter limits must match its backend's calls and period")
         self.block = block
+        self.shadow = bool(shadow)
         self.name = name
         self._window: Any = backend if backend is not None else _SlidingWindow(self.limits)
 
@@ -244,6 +248,9 @@ class RateLimiter:
             )
         wait = self._window.acquire(key)
         if wait <= 0:
+            return True
+        if self.shadow:
+            _core.emit("rate_limit.would_reject", label, retry_after=wait)
             return True
         if not block:
             error = self._rejected(label, wait)
@@ -283,6 +290,9 @@ class RateLimiter:
         block = block and not _core.no_block.get()
         wait = await self._aacquire(key)
         if wait <= 0:
+            return True
+        if self.shadow:
+            _core.emit("rate_limit.would_reject", label, retry_after=wait)
             return True
         if not block:
             error = self._rejected(label, wait)

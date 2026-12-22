@@ -10,6 +10,10 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 ## [Unreleased]
 
+### Added
+
+- **Shadow mode** (`shadow=True`) on `CircuitBreaker`, `RateLimiter` and `Bulkhead`: a call the guard would reject runs anyway and emits `circuit.would_reject`, `rate_limit.would_reject` or `bulkhead.would_reject` (with matching Prometheus/OpenTelemetry counters), so thresholds can be tuned on live traffic before enforcing them. See `examples/shadow_rollout.py`.
+
 ## [0.6.0] - 2026-12-17
 
 First final release of the 0.6 line. No code changes since 0.6.0b2; see 0.6.0b2 and 0.6.0b1

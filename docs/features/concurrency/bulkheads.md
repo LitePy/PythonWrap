@@ -93,8 +93,13 @@ It works on methods too, including under a `@classmethod` stacked above it, and 
 | Event | Fields | Emitted when |
 | --- | --- | --- |
 | `bulkhead.rejected` | `active`, `waiting` | A call is refused with `BulkheadFull`; the fields are the counts at that moment. |
+| `bulkhead.would_reject` | `active`, `waiting` | `shadow=True` only: the bulkhead was full and the call ran anyway. |
 
 See [Metrics](../observability/metrics.md).
+
+## Shadow mode
+
+`Bulkhead(..., shadow=True)` never queues or refuses: a call that finds the bulkhead full runs anyway and emits `bulkhead.would_reject`. `active` then counts the overflow calls too, so it can exceed `max_concurrent`. Not available with a shared `backend`.
 
 ## Testing
 

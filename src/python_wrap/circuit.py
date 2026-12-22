@@ -124,6 +124,10 @@ class CircuitBreaker:
             (use this process's own breaker until the store answers) or ``"allow"``
             (admit the call, skip accounting). Defaults to ``configure(backend_errors=)``.
         retry_backend_after: Seconds to skip a failed store before trying it again.
+        shadow: Audit-only mode. The breaker tracks state and emits its events as usual,
+            but a call it would have rejected runs anyway (its outcome is not counted)
+            and emits ``circuit.would_reject`` instead. Use it to tune thresholds on live
+            traffic before enforcing them.
 
     Raises:
         ValueError: If a numeric option is out of range.
@@ -184,6 +188,7 @@ class CircuitBreaker:
         minimum_calls: int = 10,
         slow_call_duration: float | None = None,
         slow_call_rate: float | None = None,
+        shadow: bool = False,
     ) -> None:
         if failure_rate is not None and failure_threshold != 5:
             raise ValueError("set failure_threshold or failure_rate, not both")
@@ -229,6 +234,7 @@ class CircuitBreaker:
         if backend is not None and not name:
             raise ValueError("shared breakers require an explicit name")
         self.window, self.backend = window, backend
+        self.shadow = bool(shadow)
         self._async_backend = backend is not None and _core.is_async(backend.operate)
         self._last: dict[str, Any] | None = None  # last async-backend answer, for .state
         self._monitor: BackendMonitor | None = (
@@ -588,6 +594,9 @@ class CircuitBreaker:
         if data is not None:
             if not data["admitted"]:
                 wait = data["wait"] / 1000
+                if self.shadow:
+                    _core.emit("circuit.would_reject", self.name, retry_after=wait)
+                    return -1, False
                 _core.emit("circuit.rejected", self.name, retry_after=wait)
                 raise CircuitOpenError(f"circuit {self.name} is {data['state']}", retry_after=wait)
             return data["generation"], bool(data["trial"])
@@ -610,10 +619,13 @@ class CircuitBreaker:
                     )
                 else:
                     self._trials += 1
-            if error is not None:
+            if error is not None and not self.shadow:
                 self._total_rejected += 1
         self._notify()
         if error is not None:
+            if self.shadow:  # generation -1: the call runs, its outcome is not booked
+                _core.emit("circuit.would_reject", self.name, retry_after=error.retry_after)
+                return -1, False
             _core.emit("circuit.rejected", self.name, retry_after=error.retry_after)
             raise error
         return admitted
@@ -751,6 +763,8 @@ class CircuitBreaker:
         if self._async_backend:
             raise TypeError(f"circuit {self.name} has an async backend; it protects async def only")
         generation, trial = self._acquire()
+        if generation < 0:
+            return func(*args, **kwargs)
         started = None if self.slow_call_duration is None else _core.monotonic()
         try:
             result = func(*args, **kwargs)
@@ -781,12 +795,14 @@ class CircuitBreaker:
                 generation, trial = await asyncio.shield(admission)
             except asyncio.CancelledError:
                 acquired, error, _ = await _drain(admission)
-                if error is None:
+                if error is None and acquired[0] >= 0:
                     cleanup = self._offload("_release", *acquired)
                     await _drain(cleanup)
                 raise
         else:
             generation, trial = self._acquire()
+        if generation < 0:
+            return await func(*args, **kwargs)
         started = None if self.slow_call_duration is None else _core.monotonic()
         try:
             result = await func(*args, **kwargs)

@@ -130,14 +130,25 @@ assert lookup("ok") == 3               # second trial closes it
 assert changes == ["open", "half_open", "closed"]
 ```
 
+## Shadow mode
+
+A new breaker with a tight threshold can turn a blip into an outage. Create it with `shadow=True` first: it tracks state and emits its events as usual, but a call it would have rejected runs anyway and emits `circuit.would_reject` instead. Its outcome is not counted. Watch the event on live traffic, tune the thresholds, then remove `shadow=True`. `RateLimiter` and `Bulkhead` take the same option; see the [shadow rollout example](https://github.com/LitePy/PythonWrap/blob/main/examples/shadow_rollout.py).
+
+```python
+from python_wrap.circuit import CircuitBreaker
+
+breaker = CircuitBreaker(failure_threshold=5, shadow=True, name="payments")
+```
+
 ## Events
 
 | Event | Fields |
 | --- | --- |
 | `circuit.state_changed` | `old`, `new` (`closed`, `open`, `half_open`) |
 | `circuit.rejected` | `retry_after` (seconds) |
+| `circuit.would_reject` | `retry_after` (seconds); shadow mode, the call ran |
 
-Both are reported under the breaker's name. See [Metrics](../observability/metrics.md).
+All are reported under the breaker's name. See [Metrics](../observability/metrics.md).
 
 ## Gotchas
 

@@ -53,6 +53,18 @@ COUNTERS: dict[str, tuple[str, str, str, str]] = {
         "pw_rate_limit_rejected_total", "python_wrap.rate_limit.rejected", "{call}",
         "Calls refused by a rate limiter.",
     ),
+    "bulkhead.would_reject": (
+        "pw_bulkhead_would_reject_total", "python_wrap.bulkhead.would_reject", "{call}",
+        "Calls a shadow-mode bulkhead would have refused.",
+    ),
+    "circuit.would_reject": (
+        "pw_breaker_would_reject_total", "python_wrap.circuit.would_reject", "{call}",
+        "Calls a shadow-mode circuit breaker would have refused.",
+    ),
+    "rate_limit.would_reject": (
+        "pw_rate_limit_would_reject_total", "python_wrap.rate_limit.would_reject", "{call}",
+        "Calls a shadow-mode rate limiter would have refused.",
+    ),
     "timeout.expired": (
         "pw_timeouts_total", "python_wrap.timeouts", "{call}", "Calls that hit their time limit."
     ),

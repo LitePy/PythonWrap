@@ -112,8 +112,10 @@ unsubscribe()
 | `timeout.expired` | `seconds` (the limit) |
 | `circuit.state_changed` | `old`, `new` (`closed`, `open`, `half_open`) |
 | `circuit.rejected` | `retry_after` (seconds) |
+| `circuit.would_reject` | `retry_after` (seconds); shadow mode, the call ran |
 | `rate_limit.rejected` | `retry_after` (seconds) |
 | `rate_limit.waited` | `seconds` |
+| `rate_limit.would_reject` | `retry_after` (seconds); shadow mode, the call ran |
 | `throttle.skipped` | none |
 | `cache.hit` | none |
 | `cache.miss` | none |
@@ -121,6 +123,7 @@ unsubscribe()
 | `cache.stale` | none (a stale value was served and a background refresh started) |
 | `cache.refresh_failed` | `exception` (the stale value is kept) |
 | `bulkhead.rejected` | `active`, `waiting` |
+| `bulkhead.would_reject` | `active`, `waiting`; shadow mode, the call ran |
 | `periodic.run` | `run` (1-based), `seconds` (how long the run took) |
 | `periodic.failed` | `run`, `exception` |
 | `llm.fallback_served` | `model` (the entry that served, or `cached`), `index` (-1 for the cached answer), `failed` (entries that failed first) |

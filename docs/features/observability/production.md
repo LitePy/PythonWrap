@@ -86,6 +86,7 @@ For an actual operation-duration span, keep `@trace(otel=True)` around that oper
 | Bulkhead rejected | counter | `pw_bulkhead_rejected_total` | `python_wrap.bulkhead.rejected` |
 | Breaker rejected | counter | `pw_breaker_rejected_total` | `python_wrap.circuit.rejected` |
 | Rate limit rejected | counter | `pw_rate_limit_rejected_total` | `python_wrap.rate_limit.rejected` |
+| Would reject (shadow mode) | counter | `pw_breaker_would_reject_total`, `pw_rate_limit_would_reject_total`, `pw_bulkhead_would_reject_total` | `python_wrap.<circuit,rate_limit,bulkhead>.would_reject` |
 | Timeout | counter | `pw_timeouts_total` | `python_wrap.timeouts` |
 | Backend error | counter | `pw_backend_errors_total` | `python_wrap.backend.errors` |
 | Limiter wait (seconds) | histogram | `pw_limiter_wait_seconds` | `python_wrap.rate_limit.wait` |

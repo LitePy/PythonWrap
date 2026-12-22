@@ -225,8 +225,13 @@ asyncio.run(main())
 | --- | --- | --- |
 | `rate_limit.rejected` | `retry_after` | A call is refused. |
 | `rate_limit.waited` | `seconds` | A `block=True` call had to wait. |
+| `rate_limit.would_reject` | `retry_after` | `shadow=True` only: a call over the limit was let through. |
 
 See [Metrics](../observability/metrics.md).
+
+## Shadow mode
+
+`RateLimiter(..., shadow=True)` counts calls and emits `rate_limit.would_reject` for each one over the limit, but never refuses or delays a call. Use it to pick a limit from real traffic, then remove `shadow=True` to enforce it.
 
 ## Testing
 
