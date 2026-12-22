@@ -37,6 +37,10 @@ and after the final partial chunk. `RedisCheckpoint(client, key)` persists the s
 next-index contract. It does not lock the checkpoint: use one owner per input, with a
 lease when several workers could process it.
 
+## Keeping failed items
+
+Pass `dead_letter=DeadLetterStore(...)` (and a `name`) to save every item that ends `"failed"` for later replay. See [Dead letters](../resilience/dead-letters.md).
+
 ## Async processing
 
 `aprocess_batches` accepts an async handler and uses the same outcome and checkpoint

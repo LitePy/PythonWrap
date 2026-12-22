@@ -30,6 +30,7 @@ Install with `pip install python-wrap` (Python 3.10+, no runtime dependencies). 
 
 - [Resilience](https://pythonwrap.readthedocs.io/features/resilience/): Calls to networks, disks and other services fail, stall or get slow.
 - [Retry](https://pythonwrap.readthedocs.io/features/resilience/retry/): `retry` calls the function again when it raises, so transient failures (a dropped connection, a 503) do not reach your caller.
+- [Dead letters](https://pythonwrap.readthedocs.io/features/resilience/dead-letters/): When `retry` gives up or `process_batches` fails an item, the payload usually survives only as a log line.
 - [HTTP clients](https://pythonwrap.readthedocs.io/features/resilience/http-clients/): Retrying an HTTP call is not the same as retrying a function.
 - [Circuit breaker](https://pythonwrap.readthedocs.io/features/resilience/circuit-breaker/): When a dependency is down, retrying makes things worse.
 - [Timeout and deadline](https://pythonwrap.readthedocs.io/features/resilience/timeout/): `timeout` raises `TimeoutExpired` (a subclass of the built-in `TimeoutError`) if a call runs too long.
@@ -163,6 +164,7 @@ Install with `pip install python-wrap` (Python 3.10+, no runtime dependencies). 
 - [Expiring credentials](https://pythonwrap.readthedocs.io/api/credentials/): Expiring credential caching with one refresh per key and explicit invalidation.
 - [Buffered writers](https://pythonwrap.readthedocs.io/api/buffering/): Bounded, explicit-lifecycle background writers for batches of independent records.
 - [Batch processing](https://pythonwrap.readthedocs.io/api/processing/): Per-item batch outcomes and explicit checkpoints for resumable processing.
+- [Dead letters](https://pythonwrap.readthedocs.io/api/deadletter/): Keep the work that failed for good, and replay it later.
 
 ## API reference: Concurrency and limits
 

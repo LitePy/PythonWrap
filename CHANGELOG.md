@@ -12,6 +12,7 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 ### Added
 
+- **Dead letters:** `python_wrap.deadletter.DeadLetterStore` (SQLite, in memory or a file) keeps work that failed for good, with the exception type and retry timeline, and `replay`/`areplay` re-run it. `retry(dead_letter=...)` saves a call when it gives up; `process_batches` and `aprocess_batches` take `dead_letter=` and `name=`. New event `dead_letter.added`. See `examples/dead_letters.py`.
 - **Shadow mode** (`shadow=True`) on `CircuitBreaker`, `RateLimiter` and `Bulkhead`: a call the guard would reject runs anyway and emits `circuit.would_reject`, `rate_limit.would_reject` or `bulkhead.would_reject` (with matching Prometheus/OpenTelemetry counters), so thresholds can be tuned on live traffic before enforcing them. See `examples/shadow_rollout.py`.
 
 ## [0.6.0] - 2026-12-17

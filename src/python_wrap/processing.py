@@ -5,10 +5,13 @@ from __future__ import annotations
 import inspect
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Generic, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Generic, TypeVar, overload
 
 from python_wrap import _core
 from python_wrap._runtime import offload_settled
+
+if TYPE_CHECKING:
+    from python_wrap.deadletter import DeadLetterStore
 
 __all__ = [
     "BatchResult",
@@ -95,6 +98,12 @@ def _failed(
     return Outcome(index, item, status, exception=exc)
 
 
+def _dead_letter(store: DeadLetterStore, name: str, item: Any, exc: Exception) -> None:
+    from python_wrap.deadletter import capture
+
+    capture(store, name, item, exc)
+
+
 def process_batches(
     items: Iterable[T],
     handler: Callable[[T], R],
@@ -103,6 +112,8 @@ def process_batches(
     classify: Callable[[Exception], str] = lambda exc: "failed",
     checkpoint: Any = None,
     on_progress: Callable[[int, int], Any] | None = None,
+    dead_letter: DeadLetterStore | None = None,
+    name: str = "process_batches",
 ) -> BatchResult[T, R]:
     """Process items independently, persisting the next index after each chunk.
 
@@ -110,6 +121,10 @@ def process_batches(
     can replay that chunk: handlers must be idempotent when side effects matter. One
     caller must own the checkpoint (use single_instance for distributed exclusion).
     on_progress receives (processed_this_call, next_input_index).
+
+    ``dead_letter`` is a `python_wrap.deadletter.DeadLetterStore`: each item that ends
+    ``"failed"`` is saved there (under ``name``) so it can be replayed later; items
+    classified as parked, skipped or conflict are not.
     """
     if isinstance(chunk_size, bool) or not isinstance(chunk_size, int) or chunk_size < 1:
         raise ValueError("chunk_size must be a positive integer")
@@ -131,6 +146,8 @@ def process_batches(
                 raise TypeError("synchronous batch handler returned an awaitable")
         except Exception as exc:
             outcome = _failed(index, item, exc, classify)
+            if dead_letter is not None and outcome.status == "failed":
+                _dead_letter(dead_letter, name, item, exc)
         else:
             outcome = Outcome(index, item, "succeeded", value)
         result.outcomes.append(outcome)
@@ -157,6 +174,8 @@ async def aprocess_batches(
     classify: Callable[[Exception], str] = ...,
     checkpoint: Any = None,
     on_progress: Callable[[int, int], Any] | None = None,
+    dead_letter: DeadLetterStore | None = None,
+    name: str = "process_batches",
 ) -> BatchResult[T, R]: ...
 @overload
 async def aprocess_batches(
@@ -167,6 +186,8 @@ async def aprocess_batches(
     classify: Callable[[Exception], str] = ...,
     checkpoint: Any = None,
     on_progress: Callable[[int, int], Any] | None = None,
+    dead_letter: DeadLetterStore | None = None,
+    name: str = "process_batches",
 ) -> BatchResult[T, R]: ...
 async def aprocess_batches(
     items: Iterable[Any],
@@ -176,6 +197,8 @@ async def aprocess_batches(
     classify: Callable[[Exception], str] = lambda exc: "failed",
     checkpoint: Any = None,
     on_progress: Callable[[int, int], Any] | None = None,
+    dead_letter: DeadLetterStore | None = None,
+    name: str = "process_batches",
 ) -> BatchResult[Any, Any]:
     """Await per-item processing with the same checkpoint and outcome semantics.
 
@@ -216,6 +239,8 @@ async def aprocess_batches(
                 value = await value
         except Exception as exc:
             outcome = _failed(index, item, exc, classify)
+            if dead_letter is not None and outcome.status == "failed":
+                await offload_settled(_dead_letter, dead_letter, name, item, exc)
         else:
             outcome = Outcome(index, item, "succeeded", value)
         result.outcomes.append(outcome)

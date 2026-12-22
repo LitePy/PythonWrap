@@ -560,6 +560,6 @@ Subscribe with `python_wrap.events`; see [Metrics](../observability/metrics.md).
 
 ## See also
 
-- [Circuit breaker](circuit-breaker.md), [Timeout and deadline](timeout.md), [Policies](policies.md)
+- [Circuit breaker](circuit-breaker.md), [Timeout and deadline](timeout.md), [Policies](policies.md), [Dead letters](dead-letters.md)
 - [Stacking](../../get-started/stacking.md)
 - [API reference](../../api/retry.md)

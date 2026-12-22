@@ -4535,7 +4535,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Apply `fn` to every item, at most `limit` at a time, yielding results as they come.
 - `python_wrap.amemoize`: `amemoize(*, ttl: float | None = None, key: Callable[..., Hashable] | None = None, store: AsyncCacheStore | None = None, cache_none: bool = True, copy_result: bool = False, singleflight: bool = True, stale_ttl: float | datetime.timedelta | None = None, cache_exceptions: type[BaseException] | tuple[type[BaseException], ...] = (), exception_ttl: float | datetime.timedelta | None = None, logger: _core.LoggerLike = None, lock: Any = None, lock_ttl: float = 30, lock_wait: float | None = 5, tags: Callable[..., Any] | None = None, ttl_jitter: float = 0.0) -> Callable[[F], F]`
   Cache the results of an ``async def`` function in an `AsyncCacheStore`.
-- `python_wrap.aprocess_batches`: `aprocess_batches(items: Iterable[Any], handler: Callable[[Any], Any], *, chunk_size: int = 500, classify: Callable[[Exception], str] = <lambda>, checkpoint: Any = None, on_progress: Callable[[int, int], Any] | None = None) -> BatchResult[Any, Any]`
+- `python_wrap.aprocess_batches`: `aprocess_batches(items: Iterable[Any], handler: Callable[[Any], Any], *, chunk_size: int = 500, classify: Callable[[Exception], str] = <lambda>, checkpoint: Any = None, on_progress: Callable[[int, int], Any] | None = None, dead_letter: DeadLetterStore | None = None, name: str = 'process_batches') -> BatchResult[Any, Any]`
   Await per-item processing with the same checkpoint and outcome semantics.
 - `python_wrap.attempt_history`: `attempt_history(exc: BaseException) -> tuple[AttemptRecord, ...]`
   The attempt timeline a `retry` decorator attached to the exception it re-raised.
@@ -4659,7 +4659,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Build a reusable `Policy` from decorators placed in named roles.
 - `python_wrap.postgres_transient`: `postgres_transient(value: Any) -> bool`
   A callable predicate supporting short-circuit |, &, and ~ composition.
-- `python_wrap.process_batches`: `process_batches(items: Iterable[T], handler: Callable[[T], R], *, chunk_size: int = 500, classify: Callable[[Exception], str] = <lambda>, checkpoint: Any = None, on_progress: Callable[[int, int], Any] | None = None) -> BatchResult[T, R]`
+- `python_wrap.process_batches`: `process_batches(items: Iterable[T], handler: Callable[[T], R], *, chunk_size: int = 500, classify: Callable[[Exception], str] = <lambda>, checkpoint: Any = None, on_progress: Callable[[int, int], Any] | None = None, dead_letter: DeadLetterStore | None = None, name: str = 'process_batches') -> BatchResult[T, R]`
   Process items independently, persisting the next index after each chunk.
 - `python_wrap.profile`: `profile(func: Callable[..., Any] | None = None, /, *, logger: LoggerLike = None, level: int = 20, sort: str = 'cumulative', limit: int | None = 20, callback: Callable[[pstats.Stats], None] | None = None) -> Any`
   Profile each call with `cProfile` and log the top rows.
@@ -4675,7 +4675,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Forget every configured default, restoring the built-in behaviour.
 - `python_wrap.resilient`: `resilient(name: str) -> Callable[[F], F]`
   Decorate with a named policy, resolving configuration at call time.
-- `python_wrap.retry`: `retry(func: Callable[..., Any] | None = None, /, *, max_attempts: int | None = <unset>, delay: float = <unset>, backoff: float = <unset>, max_delay: float | None = <unset>, jitter: float | str = <unset>, max_time: float | None = <unset>, on: ExceptionTypes = Exception, retry_if: ExceptionPredicate | None = None, retry_if_result: ResultPredicate | None = None, on_retry: RetryCallback | None = None, delay_from: Callable[[Any], float | None] | None = None, delays: Sequence[float] | None = None, budget: RetryBudget | None = <unset>, logger: LoggerLike = None, log_level: int | None = <unset>, log_exc_info: bool = False, log_values: bool = True, hint_jitter: float | None = None, min_delay: float = 0.0) -> Any`
+- `python_wrap.retry`: `retry(func: Callable[..., Any] | None = None, /, *, max_attempts: int | None = <unset>, delay: float = <unset>, backoff: float = <unset>, max_delay: float | None = <unset>, jitter: float | str = <unset>, max_time: float | None = <unset>, on: ExceptionTypes = Exception, retry_if: ExceptionPredicate | None = None, retry_if_result: ResultPredicate | None = None, on_retry: RetryCallback | None = None, delay_from: Callable[[Any], float | None] | None = None, delays: Sequence[float] | None = None, budget: RetryBudget | None = <unset>, logger: LoggerLike = None, log_level: int | None = <unset>, log_exc_info: bool = False, log_values: bool = True, hint_jitter: float | None = None, min_delay: float = 0.0, dead_letter: DeadLetterStore | None = None) -> Any`
   Retry a function when it raises (or returns a bad value), with optional backoff.
 - `python_wrap.retry_after_header`: `retry_after_header(value: Any, *, json_key: str | None = None) -> float | None`
   Extract a server-requested wait for `delay_from=`, from an error **or a result**.
@@ -4935,6 +4935,14 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   A small live dashboard of resilience state for local development and staging.
 - `python_wrap.dashboard.Dashboard`: `Dashboard(*, registry: HealthRegistry | None = <python_wrap.health.HealthRegistry object>, exporter: PrometheusExporter | None = None, recent: int = 200)`
   Collect recent events and health state and present them as JSON or HTML.
+- `python_wrap.deadletter`
+  Keep the work that failed for good, and replay it later.
+- `python_wrap.deadletter.DeadLetter`: `DeadLetter(id: int, source: str, item: Any, replayable: bool, error: str, attempts: tuple[dict[str, Any], ...], created: float, replays: int)`
+  One captured failure.
+- `python_wrap.deadletter.DeadLetterStore`: `DeadLetterStore(path: str | None = None, *, max_items: int | None = None)`
+  A durable (SQLite) list of failed items with a ``replay`` helper.
+- `python_wrap.deadletter.ReplayResult`: `ReplayResult(succeeded: int, failed: int, skipped: int)`
+  Outcome of `DeadLetterStore.replay`: entries replayed, still failing, or skipped.
 - `python_wrap.deadline.check`: `check() -> None`
   Raise `TimeoutExpired` if the current deadline has passed; otherwise do nothing.
 - `python_wrap.deadline.remaining`: `remaining() -> float | None`

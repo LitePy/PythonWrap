@@ -18,12 +18,15 @@ import warnings
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator, Sequence
 from dataclasses import dataclass
 from types import TracebackType
-from typing import Any, NoReturn, Protocol, TypeVar, cast, overload
+from typing import TYPE_CHECKING, Any, NoReturn, Protocol, TypeVar, cast, overload
 
 from python_wrap import _core, _fork, config
 from python_wrap._core import F, LoggerLike, P, R
 from python_wrap.deadline import remaining as _deadline_remaining
 from python_wrap.errors import CircuitOpenError
+
+if TYPE_CHECKING:
+    from python_wrap.deadletter import DeadLetterStore
 
 # retry engine id -> monotonic start of its current attempt, per thread/task; set only
 # while event listeners exist, so events can carry attempt_seconds for real spans.
@@ -1122,6 +1125,19 @@ def attempt_history(exc: BaseException) -> tuple[AttemptRecord, ...]:
     return history if isinstance(history, tuple) else ()
 
 
+def _capture_failure(
+    store: DeadLetterStore,
+    name: str,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    exc: BaseException,
+    history: list[AttemptRecord],
+) -> None:
+    from python_wrap.deadletter import capture
+
+    capture(store, name, {"args": list(args), "kwargs": kwargs}, exc, history)
+
+
 def _check_budget(budget: Any) -> None:
     if budget is not None and not isinstance(budget, RetryBudget):
         raise TypeError(f"budget must be a RetryBudget or None, got {budget!r}")
@@ -1151,6 +1167,7 @@ def retry(
     log_values: bool = ...,
     hint_jitter: float | None = ...,
     min_delay: float = ...,
+    dead_letter: DeadLetterStore | None = ...,
 ) -> F: ...
 @overload
 def retry(
@@ -1176,6 +1193,7 @@ def retry(
     log_values: bool = ...,
     hint_jitter: float | None = ...,
     min_delay: float = ...,
+    dead_letter: DeadLetterStore | None = ...,
 ) -> Callable[[F], F]: ...
 def retry(
     func: Callable[..., Any] | None = None,
@@ -1200,6 +1218,7 @@ def retry(
     log_values: bool = True,
     hint_jitter: float | None = None,
     min_delay: float = 0.0,
+    dead_letter: DeadLetterStore | None = None,
 ) -> Any:
     """Retry a function when it raises (or returns a bad value), with optional backoff.
 
@@ -1275,6 +1294,11 @@ def retry(
             finite and >= 0.
         min_delay: Minimum for hinted waits, in seconds; a hint below it is raised to
             it. Finite and >= 0. A hint of exactly 0 is floored at 0.05 s either way.
+        dead_letter: A `python_wrap.deadletter.DeadLetterStore`. When the call fails for
+            good (retries or the retry budget exhausted, or an exception `retry_if` will
+            not retry), its arguments (``{"args": [...], "kwargs": {...}}``, JSON), the
+            exception type and the attempt timeline are saved there before the exception
+            is re-raised. A store failure is logged, never raised.
 
     Returns:
         The wrapped function, or a decorator when `func` is omitted.
@@ -1392,6 +1416,16 @@ def retry(
                         wait = await engine.afailure(attempt, exc, started)
                         _remember(history, attempt, began, exc, wait)
                         if wait is None:
+                            if dead_letter is not None:
+                                await asyncio.to_thread(
+                                    _capture_failure,
+                                    dead_letter,
+                                    engine.name,
+                                    args,
+                                    kwargs,
+                                    exc,
+                                    history,
+                                )
                             raise
                     else:
                         if not check_result or not await engine.arejects(result):
@@ -1425,6 +1459,8 @@ def retry(
                     wait = engine.failure(attempt, exc, started)
                     _remember(history, attempt, began, exc, wait)
                     if wait is None:
+                        if dead_letter is not None:
+                            _capture_failure(dead_letter, engine.name, args, kwargs, exc, history)
                         raise
                 else:
                     if not check_result or not engine.rejects(result):

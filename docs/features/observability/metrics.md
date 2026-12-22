@@ -123,6 +123,7 @@ unsubscribe()
 | `cache.stale` | none (a stale value was served and a background refresh started) |
 | `cache.refresh_failed` | `exception` (the stale value is kept) |
 | `bulkhead.rejected` | `active`, `waiting` |
+| `dead_letter.added` | `error` (the exception type name); `function` is the source |
 | `bulkhead.would_reject` | `active`, `waiting`; shadow mode, the call ran |
 | `periodic.run` | `run` (1-based), `seconds` (how long the run took) |
 | `periodic.failed` | `run`, `exception` |

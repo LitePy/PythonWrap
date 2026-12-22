@@ -152,6 +152,7 @@ nav:
       - Resilience:
           - features/resilience/index.md
           - Retry: features/resilience/retry.md
+          - Dead letters: features/resilience/dead-letters.md
           - HTTP clients: features/resilience/http-clients.md
           - Circuit breaker: features/resilience/circuit-breaker.md
           - Timeout and deadline: features/resilience/timeout.md
@@ -255,6 +256,7 @@ nav:
           - Expiring credentials: api/credentials.md
           - Buffered writers: api/buffering.md
           - Batch processing: api/processing.md
+          - Dead letters: api/deadletter.md
       - Concurrency and limits:
           - Concurrency: api/concurrency.md
           - Async helpers: api/aio.md

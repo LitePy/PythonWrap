@@ -51,6 +51,7 @@ Calls to networks, disks and other services fail, stall or get slow. These decor
 | A call that can hang or run too long | [`timeout` / `deadline`](timeout.md) |
 | Rare slow calls (tail latency) on a replicated service | [`hedge`](hedge.md) |
 | A failure that should become a default value | [`fallback` / `suppress`](fallback.md) |
+| Work that failed for good and should be kept and replayed | [`DeadLetterStore`](dead-letters.md) |
 | All of the above on one call, in the right order | [`policy`](policies.md) |
 
 These combine well, and order matters: the usual stack is fallback outside, then circuit breaker, then retry, then timeout inside. [Policies](policies.md) apply that order for you, and [Stacking](../../get-started/stacking.md) explains why.

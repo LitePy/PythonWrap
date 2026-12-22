@@ -44,6 +44,10 @@ EVENT_NAMES: Mapping[str, str] = MappingProxyType(
             "None when the last attempt returned a value rejected by retry_if_result), "
             "attempt_seconds (float or None, the last attempt's duration)."
         ),
+        "dead_letter.added": (
+            "A failed item was saved to a DeadLetterStore. function is its source. "
+            "Fields: error (str, the exception's type name)."
+        ),
         "timeout.expired": "A call exceeded its time limit. Fields: seconds (float, the limit).",
         "circuit.state_changed": (
             "A circuit breaker moved between states. function is the breaker name. "
