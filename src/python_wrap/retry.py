@@ -26,7 +26,7 @@ from python_wrap.deadline import remaining as _deadline_remaining
 from python_wrap.errors import CircuitOpenError
 
 if TYPE_CHECKING:
-    from python_wrap.deadletter import DeadLetterStore
+    from python_wrap.deadletter import _StoreBase
 
 # retry engine id -> monotonic start of its current attempt, per thread/task; set only
 # while event listeners exist, so events can carry attempt_seconds for real spans.
@@ -1126,7 +1126,7 @@ def attempt_history(exc: BaseException) -> tuple[AttemptRecord, ...]:
 
 
 def _capture_failure(
-    store: DeadLetterStore,
+    store: _StoreBase,
     name: str,
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
@@ -1167,7 +1167,7 @@ def retry(
     log_values: bool = ...,
     hint_jitter: float | None = ...,
     min_delay: float = ...,
-    dead_letter: DeadLetterStore | None = ...,
+    dead_letter: _StoreBase | None = ...,
 ) -> F: ...
 @overload
 def retry(
@@ -1193,7 +1193,7 @@ def retry(
     log_values: bool = ...,
     hint_jitter: float | None = ...,
     min_delay: float = ...,
-    dead_letter: DeadLetterStore | None = ...,
+    dead_letter: _StoreBase | None = ...,
 ) -> Callable[[F], F]: ...
 def retry(
     func: Callable[..., Any] | None = None,
@@ -1218,7 +1218,7 @@ def retry(
     log_values: bool = True,
     hint_jitter: float | None = None,
     min_delay: float = 0.0,
-    dead_letter: DeadLetterStore | None = None,
+    dead_letter: _StoreBase | None = None,
 ) -> Any:
     """Retry a function when it raises (or returns a bad value), with optional backoff.
 

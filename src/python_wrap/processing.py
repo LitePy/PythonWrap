@@ -11,7 +11,7 @@ from python_wrap import _core
 from python_wrap._runtime import offload_settled
 
 if TYPE_CHECKING:
-    from python_wrap.deadletter import DeadLetterStore
+    from python_wrap.deadletter import _StoreBase
 
 __all__ = [
     "BatchResult",
@@ -98,7 +98,7 @@ def _failed(
     return Outcome(index, item, status, exception=exc)
 
 
-def _dead_letter(store: DeadLetterStore, name: str, item: Any, exc: Exception) -> None:
+def _dead_letter(store: _StoreBase, name: str, item: Any, exc: Exception) -> None:
     from python_wrap.deadletter import capture
 
     capture(store, name, item, exc)
@@ -112,7 +112,7 @@ def process_batches(
     classify: Callable[[Exception], str] = lambda exc: "failed",
     checkpoint: Any = None,
     on_progress: Callable[[int, int], Any] | None = None,
-    dead_letter: DeadLetterStore | None = None,
+    dead_letter: _StoreBase | None = None,
     name: str = "process_batches",
 ) -> BatchResult[T, R]:
     """Process items independently, persisting the next index after each chunk.
@@ -174,7 +174,7 @@ async def aprocess_batches(
     classify: Callable[[Exception], str] = ...,
     checkpoint: Any = None,
     on_progress: Callable[[int, int], Any] | None = None,
-    dead_letter: DeadLetterStore | None = None,
+    dead_letter: _StoreBase | None = None,
     name: str = "process_batches",
 ) -> BatchResult[T, R]: ...
 @overload
@@ -186,7 +186,7 @@ async def aprocess_batches(
     classify: Callable[[Exception], str] = ...,
     checkpoint: Any = None,
     on_progress: Callable[[int, int], Any] | None = None,
-    dead_letter: DeadLetterStore | None = None,
+    dead_letter: _StoreBase | None = None,
     name: str = "process_batches",
 ) -> BatchResult[T, R]: ...
 async def aprocess_batches(
@@ -197,7 +197,7 @@ async def aprocess_batches(
     classify: Callable[[Exception], str] = lambda exc: "failed",
     checkpoint: Any = None,
     on_progress: Callable[[int, int], Any] | None = None,
-    dead_letter: DeadLetterStore | None = None,
+    dead_letter: _StoreBase | None = None,
     name: str = "process_batches",
 ) -> BatchResult[Any, Any]:
     """Await per-item processing with the same checkpoint and outcome semantics.

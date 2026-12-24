@@ -12,6 +12,7 @@ Exception messages are never stored, only the exception's type name.
 from __future__ import annotations
 
 import argparse
+import builtins
 import contextlib
 import importlib
 import json
@@ -21,11 +22,20 @@ import sys
 import time
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import Path
+from types import TracebackType
 from typing import Any, NoReturn
 
 from python_wrap import _core, _fork
 
-__all__ = ["DeadLetter", "DeadLetterStore", "ReplayResult", "dlq_cli"]
+__all__ = [
+    "DeadLetter",
+    "DeadLetterStore",
+    "JsonlDeadLetterStore",
+    "RedisDeadLetterStore",
+    "ReplayResult",
+    "dlq_cli",
+]
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS dead_letters (
@@ -83,7 +93,119 @@ def _type_name(exc: BaseException | None) -> str:
     return f"{kind.__module__}.{kind.__qualname__}"
 
 
-class DeadLetterStore:
+class _StoreBase:
+    """What every store shares: aliases, context manager, pickle refusal, replay."""
+
+    def __reduce__(self) -> NoReturn:
+        _core.refuse_pickle(self)
+
+    def __enter__(self) -> Any:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Release resources; a no-op for stores that hold none."""
+
+    # Subclasses supply these.
+    def entries(
+        self, source: str | None = None, *, limit: int | None = None
+    ) -> builtins.list[DeadLetter]:
+        raise NotImplementedError
+
+    def remove(self, entry_id: int) -> bool:
+        raise NotImplementedError
+
+    def _failed_again(self, entry_id: int) -> None:
+        raise NotImplementedError
+
+    def add(
+        self,
+        source: str,
+        item: Any,
+        exc: BaseException | None = None,
+        attempts: Sequence[Any] = (),
+    ) -> int:
+        raise NotImplementedError
+
+    def list(
+        self, source: str | None = None, *, limit: int | None = None
+    ) -> builtins.list[DeadLetter]:
+        """Alias of ``entries``."""
+        return self.entries(source, limit=limit)
+
+    def delete(self, entry_id: int) -> bool:
+        """Alias of ``remove``."""
+        return self.remove(entry_id)
+
+    def replay(
+        self,
+        handler: Callable[[Any], Any],
+        *,
+        source: str | None = None,
+        limit: int | None = None,
+    ) -> ReplayResult:
+        """Call ``handler(item)`` for each replayable entry, oldest first.
+
+        An entry whose handler returns is deleted; one whose handler raises is kept (its
+        ``replays`` count goes up) and replay continues with the next. Entries that were
+        not JSON-serialisable are skipped. For entries captured by `retry`, the item is
+        ``{"args": [...], "kwargs": {...}}``.
+
+        Args:
+            handler: Called with the stored item.
+            source: Replay only entries from this source.
+            limit: Replay at most this many entries.
+
+        Returns:
+            How many entries succeeded, failed again, or were skipped.
+        """
+        succeeded = failed = skipped = 0
+        for entry in self.entries(source, limit=limit):
+            if not entry.replayable:
+                skipped += 1
+                continue
+            try:
+                handler(entry.item)
+            except Exception:
+                self._failed_again(entry.id)
+                failed += 1
+            else:
+                self.remove(entry.id)
+                succeeded += 1
+        return ReplayResult(succeeded, failed, skipped)
+
+    async def areplay(
+        self,
+        handler: Callable[[Any], Awaitable[Any]],
+        *,
+        source: str | None = None,
+        limit: int | None = None,
+    ) -> ReplayResult:
+        """`replay` with an ``async def`` handler (store calls are short and blocking)."""
+        succeeded = failed = skipped = 0
+        for entry in self.entries(source, limit=limit):
+            if not entry.replayable:
+                skipped += 1
+                continue
+            try:
+                await handler(entry.item)
+            except Exception:
+                self._failed_again(entry.id)
+                failed += 1
+            else:
+                self.remove(entry.id)
+                succeeded += 1
+        return ReplayResult(succeeded, failed, skipped)
+
+
+class DeadLetterStore(_StoreBase):
     """A durable (SQLite) list of failed items with a ``replay`` helper.
 
     ``path=None`` keeps the entries in memory (tests, short-lived scripts). A file path
@@ -109,9 +231,6 @@ class DeadLetterStore:
         ```
     """
 
-    def __reduce__(self) -> NoReturn:
-        _core.refuse_pickle(self)
-
     def __init__(self, path: str | None = None, *, max_items: int | None = None) -> None:
         if max_items is not None and (
             isinstance(max_items, bool) or not isinstance(max_items, int) or max_items < 1
@@ -130,6 +249,11 @@ class DeadLetterStore:
 
     def __repr__(self) -> str:
         return f"DeadLetterStore(path={self.path!r}, items={self.count()})"
+
+    def close(self) -> None:
+        """Close the in-memory connection (file stores open one per call)."""
+        if self._memory is not None:
+            self._memory.close()
 
     @contextlib.contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -267,69 +391,254 @@ class DeadLetterStore:
         with self._connect() as db:
             db.execute("UPDATE dead_letters SET replays = replays + 1 WHERE id = ?", (entry_id,))
 
-    def replay(
+
+def _record(
+    source: str, item: Any, exc: BaseException | None, attempts: Sequence[Any]
+) -> dict[str, Any]:
+    try:
+        payload = json.loads(json.dumps(item))
+        replayable = True
+    except (TypeError, ValueError):
+        payload, replayable = None, False
+    return {
+        "source": source,
+        "payload": payload,
+        "replayable": replayable,
+        "error": _type_name(exc),
+        "attempts": [a if isinstance(a, dict) else vars(a) for a in attempts],
+        "created": time.time(),
+        "replays": 0,
+    }
+
+
+def _entry(rec: dict[str, Any]) -> DeadLetter:
+    return DeadLetter(
+        rec["id"],
+        rec["source"],
+        rec["payload"] if rec["replayable"] else None,
+        rec["replayable"],
+        rec["error"],
+        tuple(rec["attempts"]),
+        rec["created"],
+        rec["replays"],
+    )
+
+
+class _RecordStore(_StoreBase):
+    """Shared logic for stores that keep dict records; subclasses do the raw I/O.
+
+    The primitives run with ``self._lock`` held.
+    """
+
+    def __init__(self) -> None:
+        self._lock = _fork.ForkSafeLock()
+
+    def _load(self) -> builtins.list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def _append(self, rec: dict[str, Any]) -> int:
+        """Store ``rec`` under a new id and return it."""
+        raise NotImplementedError
+
+    def _drop(self, ids: set[int]) -> int:
+        raise NotImplementedError
+
+    def _bump(self, entry_id: int) -> None:
+        raise NotImplementedError
+
+    def add(
         self,
-        handler: Callable[[Any], Any],
-        *,
-        source: str | None = None,
-        limit: int | None = None,
-    ) -> ReplayResult:
-        """Call ``handler(item)`` for each replayable entry, oldest first.
+        source: str,
+        item: Any,
+        exc: BaseException | None = None,
+        attempts: Sequence[Any] = (),
+    ) -> int:
+        """Record a failed ``item`` and return its id (same contract as `DeadLetterStore.add`)."""
+        rec = _record(source, item, exc, attempts)
+        with self._lock:
+            new_id = self._append(rec)
+        _core.emit("dead_letter.added", source, error=rec["error"])
+        return new_id
 
-        An entry whose handler returns is deleted; one whose handler raises is kept (its
-        ``replays`` count goes up) and replay continues with the next. Entries that were
-        not JSON-serialisable are skipped. For entries captured by `retry`, the item is
-        ``{"args": [...], "kwargs": {...}}``.
+    def _recs(self, source: str | None) -> builtins.list[dict[str, Any]]:
+        with self._lock:
+            recs = self._load()
+        recs = [r for r in recs if source is None or r["source"] == source]
+        return sorted(recs, key=lambda r: (r["created"], r["id"]))
 
-        Args:
-            handler: Called with the stored item.
-            source: Replay only entries from this source.
-            limit: Replay at most this many entries.
+    def entries(self, source: str | None = None, *, limit: int | None = None) -> list[DeadLetter]:
+        """Entries, oldest first, optionally only those from ``source``."""
+        return [_entry(r) for r in self._recs(source)[:limit]]
 
-        Returns:
-            How many entries succeeded, failed again, or were skipped.
-        """
-        succeeded = failed = skipped = 0
-        for entry in self.entries(source, limit=limit):
-            if not entry.replayable:
-                skipped += 1
-                continue
-            try:
-                handler(entry.item)
-            except Exception:
-                self._failed_again(entry.id)
-                failed += 1
-            else:
-                self.remove(entry.id)
-                succeeded += 1
-        return ReplayResult(succeeded, failed, skipped)
+    def count(self, source: str | None = None) -> int:
+        """Number of entries, optionally only those from ``source``."""
+        return len(self._recs(source))
 
-    async def areplay(
-        self,
-        handler: Callable[[Any], Awaitable[Any]],
-        *,
-        source: str | None = None,
-        limit: int | None = None,
-    ) -> ReplayResult:
-        """`replay` with an ``async def`` handler (store calls are short and blocking)."""
-        succeeded = failed = skipped = 0
-        for entry in self.entries(source, limit=limit):
-            if not entry.replayable:
-                skipped += 1
-                continue
-            try:
-                await handler(entry.item)
-            except Exception:
-                self._failed_again(entry.id)
-                failed += 1
-            else:
-                self.remove(entry.id)
-                succeeded += 1
-        return ReplayResult(succeeded, failed, skipped)
+    def get(self, entry_id: int) -> DeadLetter | None:
+        """One entry by id, or ``None``."""
+        return next((_entry(r) for r in self._recs(None) if r["id"] == entry_id), None)
+
+    def remove(self, entry_id: int) -> bool:
+        """Delete one entry; False if it did not exist."""
+        with self._lock:
+            return self._drop({entry_id}) > 0
+
+    def purge(self, source: str | None = None, *, before: float | None = None) -> int:
+        """Delete entries from ``source`` and/or created before ``before``; returns the count."""
+        with self._lock:
+            ids = {
+                r["id"]
+                for r in self._load()
+                if (source is None or r["source"] == source)
+                and (before is None or r["created"] < before)
+            }
+            return self._drop(ids)
+
+    def clear(self) -> None:
+        """Delete every entry."""
+        self.purge()
+
+    def _failed_again(self, entry_id: int) -> None:
+        with self._lock:
+            self._bump(entry_id)
+
+
+class JsonlDeadLetterStore(_RecordStore):
+    """Dead letters in a newline-delimited JSON file; no dependencies.
+
+    Adds append one line; deletes and replays rewrite the file atomically (temp file plus
+    ``os.replace``). Same API as `DeadLetterStore`.
+
+    shortcut: the whole file is read per call and only threads are locked, so use one
+    process per file and a few thousand entries at most; upgrade to `DeadLetterStore`.
+    A line that does not parse (a crash mid-append) is ignored and dropped on the next rewrite.
+
+    Args:
+        path: The ``.jsonl`` file; created on the first add.
+    """
+
+    def __init__(self, path: str | Path) -> None:
+        super().__init__()
+        self.path = Path(path)
+
+    def __repr__(self) -> str:
+        return f"JsonlDeadLetterStore(path={str(self.path)!r}, items={self.count()})"
+
+    def _load(self) -> builtins.list[dict[str, Any]]:
+        try:
+            lines = self.path.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return []
+        recs: builtins.list[dict[str, Any]] = []
+        for line in lines:
+            with contextlib.suppress(ValueError):
+                recs.append(json.loads(line))
+        return recs
+
+    def _rewrite(self, recs: builtins.list[dict[str, Any]]) -> None:
+        tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.writelines(json.dumps(r) + "\n" for r in recs)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, self.path)
+
+    def _append(self, rec: dict[str, Any]) -> int:
+        rec["id"] = max((r["id"] for r in self._load()), default=0) + 1
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        return int(rec["id"])
+
+    def _drop(self, ids: set[int]) -> int:
+        recs = self._load()
+        kept = [r for r in recs if r["id"] not in ids]
+        if len(kept) != len(recs):
+            self._rewrite(kept)
+        return len(recs) - len(kept)
+
+    def _bump(self, entry_id: int) -> None:
+        recs = self._load()
+        for r in recs:
+            if r["id"] == entry_id:
+                r["replays"] += 1
+        self._rewrite(recs)
+
+
+class RedisDeadLetterStore(_RecordStore):
+    """Dead letters in a Redis hash; works with any sync client, imports nothing.
+
+    The client needs ``hset``, ``hget``, ``hgetall``, ``hdel``, ``hlen`` and ``delete``.
+    Entries are JSON values keyed by id; ids are nanosecond timestamps, so they sort by age.
+    Same API as `DeadLetterStore`.
+
+    Args:
+        client: A synchronous Redis client (for example ``redis.Redis()``).
+        key: Name of the hash.
+        max_entries: Oldest entries are dropped beyond this many (``None`` for no limit).
+
+    Raises:
+        ValueError: If ``max_entries`` is not a positive integer.
+    """
+
+    def __init__(
+        self, client: Any, *, key: str = "python-wrap:dlq", max_entries: int | None = None
+    ) -> None:
+        if max_entries is not None and (
+            isinstance(max_entries, bool) or not isinstance(max_entries, int) or max_entries < 1
+        ):
+            raise ValueError(f"max_entries must be a positive integer or None, got {max_entries!r}")
+        super().__init__()
+        self._client = client
+        self.key = key
+        self.max_entries = max_entries
+        self._last_id = 0
+
+    def __repr__(self) -> str:
+        return f"RedisDeadLetterStore(key={self.key!r}, items={self.count()})"
+
+    def _load(self) -> builtins.list[dict[str, Any]]:
+        return [json.loads(v) for v in self._client.hgetall(self.key).values()]
+
+    def _append(self, rec: dict[str, Any]) -> int:
+        # shortcut: ids are time-based, so two processes adding in the same nanosecond could
+        # collide; use one store per process per key or accept that risk.
+        self._last_id = rec["id"] = max(time.time_ns(), self._last_id + 1)
+        self._client.hset(self.key, str(rec["id"]), json.dumps(rec))
+        if self.max_entries is not None and self._client.hlen(self.key) > self.max_entries:
+            old = sorted(self._load(), key=lambda r: (r["created"], r["id"]))
+            self._drop({r["id"] for r in old[: len(old) - self.max_entries]})
+        return int(rec["id"])
+
+    def _drop(self, ids: set[int]) -> int:
+        if not ids:
+            return 0
+        return int(self._client.hdel(self.key, *(str(i) for i in ids)))
+
+    def _bump(self, entry_id: int) -> None:
+        raw = self._client.hget(self.key, str(entry_id))
+        if raw is not None:
+            rec = json.loads(raw)
+            rec["replays"] += 1
+            self._client.hset(self.key, str(entry_id), json.dumps(rec))
+
+    def count(self, source: str | None = None) -> int:
+        """Number of entries, optionally only those from ``source``."""
+        return int(self._client.hlen(self.key)) if source is None else super().count(source)
+
+    def get(self, entry_id: int) -> DeadLetter | None:
+        """One entry by id, or ``None``."""
+        raw = self._client.hget(self.key, str(entry_id))
+        return None if raw is None else _entry(json.loads(raw))
+
+    def clear(self) -> None:
+        """Delete every entry."""
+        self._client.delete(self.key)
 
 
 def capture(
-    store: DeadLetterStore | None,
+    store: _StoreBase | None,
     source: str,
     item: Any,
     exc: BaseException | None,

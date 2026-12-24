@@ -26,7 +26,7 @@ from typing import Any, Protocol, cast, overload, runtime_checkable
 
 from python_wrap import _core, _fork
 from python_wrap._runtime import seconds
-from python_wrap.deadletter import DeadLetterStore, capture
+from python_wrap.deadletter import _StoreBase, capture
 
 __all__ = [
     "AsyncBuffered",
@@ -322,7 +322,7 @@ class Buffered:
         on_error: str = "continue",
         logger: Any = None,
         journal: BufferJournal | None = None,
-        dead_letter: DeadLetterStore | None = None,
+        dead_letter: _StoreBase | None = None,
     ) -> None:
         _validate(max_size, max_queue, on_full, on_error)
         _validate_journal(journal)
@@ -625,7 +625,7 @@ class AsyncBuffered:
         on_error: str = "continue",
         logger: Any = None,
         journal: BufferJournal | None = None,
-        dead_letter: DeadLetterStore | None = None,
+        dead_letter: _StoreBase | None = None,
     ) -> None:
         _validate(max_size, max_queue, on_full, on_error)
         _validate_journal(journal)
@@ -874,7 +874,7 @@ def _ack(
 
 
 def _dead_letter(
-    store: DeadLetterStore | None,
+    store: _StoreBase | None,
     func: Any,
     entries: Sequence[tuple[Hashable | None, Any]],
     exc: BaseException,
@@ -952,7 +952,7 @@ def buffered(
     on_error: str = "continue",
     logger: Any = None,
     journal: BufferJournal | None = None,
-    dead_letter: DeadLetterStore | None = None,
+    dead_letter: _StoreBase | None = None,
 ) -> _BufferedDecorator:
     """Decorate a batch handler with a lazy sync or async background buffer.
 
