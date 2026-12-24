@@ -12,7 +12,7 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 ### Added
 
-- **Dead letters:** `python_wrap.deadletter.DeadLetterStore` (SQLite, in memory or a file) keeps work that failed for good, with the exception type and retry timeline, and `replay`/`areplay` re-run it. `retry(dead_letter=...)` saves a call when it gives up; `process_batches` and `aprocess_batches` take `dead_letter=` and `name=`. New event `dead_letter.added`. See `examples/dead_letters.py`.
+- **Dead letters:** `python_wrap.deadletter.DeadLetterStore` (SQLite, in memory or a file), `JsonlDeadLetterStore` (newline-delimited JSON), and `RedisDeadLetterStore` (duck-typed Redis hash) keep work that failed for good, with the exception type and retry timeline, and `replay`/`areplay` re-run it. `retry(dead_letter=...)`, `buffered(dead_letter=...)`, `process_batches` and `aprocess_batches` take `dead_letter=`. New event `dead_letter.added`. See `examples/dead_letters.py`.
 - **Shadow mode** (`shadow=True`) on `CircuitBreaker`, `RateLimiter` and `Bulkhead`: a call the guard would reject runs anyway and emits `circuit.would_reject`, `rate_limit.would_reject` or `bulkhead.would_reject` (with matching Prometheus/OpenTelemetry counters), so thresholds can be tuned on live traffic before enforcing them. See `examples/shadow_rollout.py`.
 - **Shadow mode** also on `Budget` and `policy(shadow=True)` (every supported guard in the policy audits instead of enforcing), and `python_wrap.shadow.shadow_call` / `ShadowDiff` run a candidate beside the primary on a sampled fraction of calls and report differences without ever affecting the primary result.
 - **Dead letters CLI:** `python -m python_wrap dlq {list,inspect,replay,purge} DB` inspects and replays a dead-letter store.

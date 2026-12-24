@@ -8,7 +8,7 @@ tenacity, pybreaker and limits.
 | | python-wrap | [tenacity](https://github.com/jd/tenacity) | [stamina](https://github.com/hynek/stamina) | [pybreaker](https://github.com/danielfm/pybreaker) | [pyresilience](https://pypi.org/project/pyresilience/) |
 | --- | --- | --- | --- | --- | --- |
 | Focus | Retry, breaker, limits, caching, timeouts, LLM safety in one package | Retry | Opinionated retry (on tenacity) | Circuit breaker | Resilience patterns (retry, breaker, timeout, bulkhead) |
-| Runtime dependencies | None | None | tenacity | None | Check its metadata |
+| Runtime dependencies | None | None | tenacity | None | None (optional `[fast]` extra) |
 | Retry | Yes | Yes (very flexible) | Yes (safe defaults, instrumentation) | No | Yes |
 | Circuit breaker | Yes, count or rate based | No | No | Yes | Yes |
 | Rate limit, bulkhead, adaptive limits | Yes | No | No | No | Partly |
@@ -20,7 +20,7 @@ tenacity, pybreaker and limits.
 | Shared Redis / SQL state across processes | Yes (breaker, limiter, bulkhead, cache) | No | No | Redis storage for breaker state | No |
 | gRPC, HTTP clients, ASGI/WSGI middleware | Yes | No | No | No | No |
 | LLM / GenAI safety (budgets, token limits, SDK guards) | Yes | No | No | No | No |
-| `trio` support | No ([limitation](limitations.md#asyncio-anyio-and-trio)) | Yes | Yes | n/a (sync) | Check its docs |
+| `trio` support | No ([limitation](limitations.md#asyncio-anyio-and-trio)) | Yes | Yes | n/a (sync) | No (`asyncio`) |
 
 Cells reflect each project's public documentation at the time of writing; check the project
 itself for current behaviour.

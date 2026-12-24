@@ -4343,7 +4343,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   An argument does not match its expected type.
 - `python_wrap.AsyncBatched`
   Type alias: python_wrap.batching.AsyncBatched
-- `python_wrap.AsyncBuffered`: `AsyncBuffered(func: Callable[[list[Any]], Any], *, max_size: int = 200, flush_interval: float = 1, max_queue: int = 10000, on_full: str = 'drop', drain_on_exit: float = 3, on_error: str = 'continue', logger: Any = None, journal: BufferJournal | None = None, dead_letter: DeadLetterStore | None = None)`
+- `python_wrap.AsyncBuffered`: `AsyncBuffered(func: Callable[[list[Any]], Any], *, max_size: int = 200, flush_interval: float = 1, max_queue: int = 10000, on_full: str = 'drop', drain_on_exit: float = 3, on_error: str = 'continue', logger: Any = None, journal: BufferJournal | None = None, dead_letter: _StoreBase | None = None)`
   Event-loop-local async writer with awaitable submit/flush/close controls.
 - `python_wrap.AsyncCacheStore`
   Type alias: python_wrap.async_cache.AsyncCacheStore
@@ -4379,7 +4379,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Statistics from `benchmark` or `benchmark_async`; all times are in seconds.
 - `python_wrap.BufferStats`: `BufferStats(queued: int, written: int, dropped: int, failed_batches: int, failed_records: int, enabled: bool)`
   Pending includes records currently being written; failures are counted separately.
-- `python_wrap.Buffered`: `Buffered(func: Callable[[list[Any]], Any], *, max_size: int = 200, flush_interval: float = 1, max_queue: int = 10000, on_full: str = 'drop', drain_on_exit: float = 3, on_error: str = 'continue', logger: Any = None, journal: BufferJournal | None = None, dead_letter: DeadLetterStore | None = None)`
+- `python_wrap.Buffered`: `Buffered(func: Callable[[list[Any]], Any], *, max_size: int = 200, flush_interval: float = 1, max_queue: int = 10000, on_full: str = 'drop', drain_on_exit: float = 3, on_error: str = 'continue', logger: Any = None, journal: BufferJournal | None = None, dead_letter: _StoreBase | None = None)`
   A synchronous batch callable with submit/flush/close/disable/stats controls.
 - `python_wrap.Bulkhead`: `Bulkhead(max_concurrent: int, *, max_waiting: int | None = None, timeout: float | None = None, name: str | None = None, backend: Any = None, ttl: float = 60, slot_idle: float = 0, on_backend_error: str | None = None, retry_backend_after: float = 1.0, shadow: bool = False, low_priority_share: float = 0.7, normal_priority_share: float = 1.0)`
   Allow at most `max_concurrent` calls at once; reject when too many are waiting.
@@ -4541,7 +4541,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Cache the results of an ``async def`` function in an `AsyncCacheStore`.
 - `python_wrap.apaginate`: `apaginate(fetch_page: Callable[[Any], Any], *, next_cursor: Callable[[Any], Any], items: Callable[[Any], Iterable[Any]] | None = None, initial_cursor: Any = None, max_pages: int | None = None, page_timeout: float | None = None, total_timeout: float | None = None, detect_cycles: bool = True) -> AsyncIterator[Any]`
   Async counterpart of `paginate`; ``fetch_page`` is an async callable.
-- `python_wrap.aprocess_batches`: `aprocess_batches(items: Iterable[Any], handler: Callable[[Any], Any], *, chunk_size: int = 500, classify: Callable[[Exception], str] = <lambda>, checkpoint: Any = None, on_progress: Callable[[int, int], Any] | None = None, dead_letter: DeadLetterStore | None = None, name: str = 'process_batches') -> BatchResult[Any, Any]`
+- `python_wrap.aprocess_batches`: `aprocess_batches(items: Iterable[Any], handler: Callable[[Any], Any], *, chunk_size: int = 500, classify: Callable[[Exception], str] = <lambda>, checkpoint: Any = None, on_progress: Callable[[int, int], Any] | None = None, dead_letter: _StoreBase | None = None, name: str = 'process_batches') -> BatchResult[Any, Any]`
   Await per-item processing with the same checkpoint and outcome semantics.
 - `python_wrap.attempt_history`: `attempt_history(exc: BaseException) -> tuple[AttemptRecord, ...]`
   The attempt timeline a `retry` decorator attached to the exception it re-raised.
@@ -4555,7 +4555,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Like `benchmark`, for ``async def`` functions (each run is awaited).
 - `python_wrap.bind`: `bind(**fields: Any) -> contextvars.Token[Mapping[str, Any]]`
   Merge context fields and return a token for `unbind` in request/task hooks.
-- `python_wrap.buffered`: `buffered(*, max_size: int = 200, flush_interval: float = 1, max_queue: int = 10000, on_full: str = 'drop', drain_on_exit: float = 3, on_error: str = 'continue', logger: Any = None, journal: BufferJournal | None = None, dead_letter: DeadLetterStore | None = None) -> _BufferedDecorator`
+- `python_wrap.buffered`: `buffered(*, max_size: int = 200, flush_interval: float = 1, max_queue: int = 10000, on_full: str = 'drop', drain_on_exit: float = 3, on_error: str = 'continue', logger: Any = None, journal: BufferJournal | None = None, dead_letter: _StoreBase | None = None) -> _BufferedDecorator`
   Decorate a batch handler with a lazy sync or async background buffer.
 - `python_wrap.cache`: `cache(duration: datetime.timedelta | float, *, maxsize: int | None = None) -> Callable[[Callable[P, R]], Memoized[P, R]]`
   Cache results for ``duration``; an alias of ``memoize(ttl=duration, maxsize=maxsize)``.
@@ -4669,7 +4669,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Build a reusable `Policy` from decorators placed in named roles.
 - `python_wrap.postgres_transient`: `postgres_transient(value: Any) -> bool`
   A callable predicate supporting short-circuit |, &, and ~ composition.
-- `python_wrap.process_batches`: `process_batches(items: Iterable[T], handler: Callable[[T], R], *, chunk_size: int = 500, classify: Callable[[Exception], str] = <lambda>, checkpoint: Any = None, on_progress: Callable[[int, int], Any] | None = None, dead_letter: DeadLetterStore | None = None, name: str = 'process_batches') -> BatchResult[T, R]`
+- `python_wrap.process_batches`: `process_batches(items: Iterable[T], handler: Callable[[T], R], *, chunk_size: int = 500, classify: Callable[[Exception], str] = <lambda>, checkpoint: Any = None, on_progress: Callable[[int, int], Any] | None = None, dead_letter: _StoreBase | None = None, name: str = 'process_batches') -> BatchResult[T, R]`
   Process items independently, persisting the next index after each chunk.
 - `python_wrap.profile`: `profile(func: Callable[..., Any] | None = None, /, *, logger: LoggerLike = None, level: int = 20, sort: str = 'cumulative', limit: int | None = 20, callback: Callable[[pstats.Stats], None] | None = None) -> Any`
   Profile each call with `cProfile` and log the top rows.
@@ -4685,7 +4685,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Forget every configured default, restoring the built-in behaviour.
 - `python_wrap.resilient`: `resilient(name: str) -> Callable[[F], F]`
   Decorate with a named policy, resolving configuration at call time.
-- `python_wrap.retry`: `retry(func: Callable[..., Any] | None = None, /, *, max_attempts: int | None = <unset>, delay: float = <unset>, backoff: float = <unset>, max_delay: float | None = <unset>, jitter: float | str = <unset>, max_time: float | None = <unset>, on: ExceptionTypes = Exception, retry_if: ExceptionPredicate | None = None, retry_if_result: ResultPredicate | None = None, on_retry: RetryCallback | None = None, delay_from: Callable[[Any], float | None] | None = None, delays: Sequence[float] | None = None, budget: RetryBudget | None = <unset>, logger: LoggerLike = None, log_level: int | None = <unset>, log_exc_info: bool = False, log_values: bool = True, hint_jitter: float | None = None, min_delay: float = 0.0, dead_letter: DeadLetterStore | None = None) -> Any`
+- `python_wrap.retry`: `retry(func: Callable[..., Any] | None = None, /, *, max_attempts: int | None = <unset>, delay: float = <unset>, backoff: float = <unset>, max_delay: float | None = <unset>, jitter: float | str = <unset>, max_time: float | None = <unset>, on: ExceptionTypes = Exception, retry_if: ExceptionPredicate | None = None, retry_if_result: ResultPredicate | None = None, on_retry: RetryCallback | None = None, delay_from: Callable[[Any], float | None] | None = None, delays: Sequence[float] | None = None, budget: RetryBudget | None = <unset>, logger: LoggerLike = None, log_level: int | None = <unset>, log_exc_info: bool = False, log_values: bool = True, hint_jitter: float | None = None, min_delay: float = 0.0, dead_letter: _StoreBase | None = None) -> Any`
   Retry a function when it raises (or returns a bad value), with optional backoff.
 - `python_wrap.retry_after_header`: `retry_after_header(value: Any, *, json_key: str | None = None) -> float | None`
   Extract a server-requested wait for `delay_from=`, from an error **or a result**.
@@ -4959,6 +4959,10 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   One captured failure.
 - `python_wrap.deadletter.DeadLetterStore`: `DeadLetterStore(path: str | None = None, *, max_items: int | None = None)`
   A durable (SQLite) list of failed items with a ``replay`` helper.
+- `python_wrap.deadletter.JsonlDeadLetterStore`: `JsonlDeadLetterStore(path: str | Path)`
+  Dead letters in a newline-delimited JSON file; no dependencies.
+- `python_wrap.deadletter.RedisDeadLetterStore`: `RedisDeadLetterStore(client: Any, *, key: str = 'python-wrap:dlq', max_entries: int | None = None)`
+  Dead letters in a Redis hash; works with any sync client, imports nothing.
 - `python_wrap.deadletter.ReplayResult`: `ReplayResult(succeeded: int, failed: int, skipped: int)`
   Outcome of `DeadLetterStore.replay`: entries replayed, still failing, or skipped.
 - `python_wrap.deadletter.dlq_cli`: `dlq_cli(argv: Sequence[str] | None = None) -> int`
