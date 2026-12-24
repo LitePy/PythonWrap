@@ -25,12 +25,16 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import functools
+import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import Any, cast
 
 from python_wrap import _core, _fork
 from python_wrap._runtime import seconds as _parse_seconds
 from python_wrap.circuit import CircuitBreaker
+from python_wrap.genai import AuditTape
+from python_wrap.ratelimit import RateLimiter
+from python_wrap.redaction import redact
 from python_wrap.timeouts import _current_token, checkpoint
 
 __all__ = ["MCPGuard", "mcp_breaker", "mcp_guard"]
@@ -170,6 +174,10 @@ def mcp_guard(
     retry_tools: Iterable[str] | str | Callable[[str], bool] | None = None,
     breaker: bool | CircuitBreaker | Mapping[str, Any] | None = True,
     server: str | None = None,
+    limiter: RateLimiter | None = None,
+    tool_limiters: Mapping[str, RateLimiter] | None = None,
+    tool_breakers: Mapping[str, CircuitBreaker] | None = None,
+    tape: AuditTape | None = None,
 ) -> Any:
     """Guard an MCP tool-call path with a timeout, retries and a per-server breaker.
 
@@ -191,6 +199,13 @@ def mcp_guard(
             answer, not a server failure: it is returned and counts as a success.
         server: The server name for the breaker; read from ``target.name`` (or the
             function name) by default.
+        limiter: A `RateLimiter` every call of this guard draws a slot from (waits or
+            raises `RateLimitExceeded` according to its ``block``).
+        tool_limiters: Extra limiters by exact tool name, applied after ``limiter``.
+        tool_breakers: Breakers by exact tool name, inside the server breaker, so one
+            failing tool can open without cutting the server's other tools.
+        tape: An `AuditTape` that gets one ``kind="tool"`` record per call: tool name,
+            redacted arguments, ok/error, error type and message, and duration.
 
     Returns:
         The guarded function, or an `MCPGuard` for an object.
@@ -243,13 +258,67 @@ def mcp_guard(
         "retry_tools": retry_tools is not None,
         "breaker": chosen is not None,
         "_breaker": chosen,
+        "limited": limiter is not None or bool(tool_limiters),
+        "taped": tape is not None,
     }
-    guarded = _build(call, name, limit, decorate, may_retry, chosen)
+    extra = _Extra(limiter, dict(tool_limiters or {}), dict(tool_breakers or {}), tape)
+    guarded = _build(call, name, limit, decorate, may_retry, chosen, extra)
     if is_object:
         return MCPGuard(target, guarded, settings)
     settings.pop("_breaker")
     setattr(guarded, _LAYER_ATTR, ("mcp_guard", settings))
     return guarded
+
+
+class _Extra:
+    """Per-tool limiters and breakers plus the audit tape of one guard."""
+
+    def __init__(
+        self,
+        limiter: RateLimiter | None,
+        limiters: dict[str, RateLimiter],
+        breakers: dict[str, CircuitBreaker],
+        tape: AuditTape | None,
+    ) -> None:
+        self.limiter, self.limiters, self.breakers, self.tape = limiter, limiters, breakers, tape
+
+    def limits(self, tool: str) -> list[RateLimiter]:
+        found = [self.limiter] if self.limiter is not None else []
+        if tool in self.limiters:
+            found.append(self.limiters[tool])
+        return found
+
+    def record(
+        self, label: str, tool: str, args: Sequence[Any], kwargs: Mapping[str, Any],
+        started: float, result: Any, exc: BaseException | None,
+    ) -> None:  # fmt: skip
+        if self.tape is None:
+            return
+        try:
+            arguments = kwargs.get("arguments", args[1] if len(args) > 1 else None)
+            failed = (
+                exc is not None
+                or (isinstance(result, Mapping) and bool(result.get("isError")))
+                or bool(getattr(result, "isError", False))
+            )
+            error = None
+            if exc is not None:
+                error = {"type": type(exc).__qualname__, "message": str(exc)}
+            elif failed:
+                error = {"type": "ToolError", "message": "tool result has isError set"}
+            self.tape.record(
+                timestamp=started,
+                kind="tool",
+                name=tool,
+                function=label,
+                tool=tool,
+                status="error" if failed else "ok",
+                input={"arguments": redact(arguments)},
+                error=error,
+                latency=time.time() - started,
+            )
+        except Exception:  # an audit failure must not break the tool call
+            _core.emit("mcp.tape_failed", label)
 
 
 def _build(
@@ -259,6 +328,7 @@ def _build(
     decorate: Callable[[Callable[..., Any]], Callable[..., Any]] | None,
     may_retry: Callable[[str], bool] | None,
     breaker: CircuitBreaker | None,
+    extra: _Extra,
 ) -> Callable[..., Any]:
     from python_wrap.concurrency import timeout as make_timeout
 
@@ -282,6 +352,15 @@ def _build(
                 if decorate is not None and (may_retry is None or may_retry(tool))
                 else attempt_async
             )
+            for each in extra.limits(tool):
+                await each.__aenter__()
+            tool_breaker = extra.breakers.get(tool)
+            if tool_breaker is not None:
+                inner = runner
+
+                async def runner(*a: Any, **k: Any) -> Any:
+                    return await tool_breaker.call(inner, *a, **k)
+
             if breaker is None:
                 return await runner(*args, **kwargs)
             return await breaker.call(runner, *args, **kwargs)
@@ -289,7 +368,14 @@ def _build(
         @functools.wraps(call)
         async def guarded_async(*args: Any, **kwargs: Any) -> Any:
             checkpoint()
-            return await through_async(*args, **kwargs)
+            started = time.time()
+            try:
+                result = await through_async(*args, **kwargs)
+            except BaseException as exc:
+                extra.record(label, _tool_name(args, kwargs), args, kwargs, started, None, exc)
+                raise
+            extra.record(label, _tool_name(args, kwargs), args, kwargs, started, result, None)
+            return result
 
         return guarded_async
 
@@ -301,16 +387,31 @@ def _build(
         attempt = make_timeout(limit)(attempt)
     retried = decorate(attempt) if decorate is not None else attempt
 
-    @functools.wraps(call)
-    def guarded(*args: Any, **kwargs: Any) -> Any:
-        checkpoint()
+    def through(*args: Any, **kwargs: Any) -> Any:
         tool = _tool_name(args, kwargs)
         runner = (
             retried if decorate is not None and (may_retry is None or may_retry(tool)) else attempt
         )
+        for each in extra.limits(tool):
+            each.__enter__()
+        tool_breaker = extra.breakers.get(tool)
+        if tool_breaker is not None:
+            runner = functools.partial(tool_breaker.call, runner)
         if breaker is None:
             return runner(*args, **kwargs)
         return breaker.call(runner, *args, **kwargs)
+
+    @functools.wraps(call)
+    def guarded(*args: Any, **kwargs: Any) -> Any:
+        checkpoint()
+        started = time.time()
+        try:
+            result = through(*args, **kwargs)
+        except BaseException as exc:
+            extra.record(label, _tool_name(args, kwargs), args, kwargs, started, None, exc)
+            raise
+        extra.record(label, _tool_name(args, kwargs), args, kwargs, started, result, None)
+        return result
 
     return guarded
 

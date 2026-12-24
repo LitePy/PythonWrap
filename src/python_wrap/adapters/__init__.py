@@ -4,8 +4,8 @@ Each adapter is a plain python-wrap module that reads its SDK by shape: none of 
 imports the SDK, so ``python-wrap`` keeps zero runtime dependencies and importing
 ``python_wrap.adapters`` costs nothing until a name is used (exports load lazily).
 
-- `guard_openai` / `guard_anthropic` / `guard_google_genai`: proxies around the OpenAI,
-  Anthropic and Google GenAI Python
+- `guard_openai` / `guard_anthropic` / `guard_google_genai` / `guard_bedrock`: proxies around
+  the OpenAI, Anthropic, Google GenAI and AWS Bedrock Runtime Python
   SDK clients with one retry loop, a `Budget`, a token limit fed by the provider's
   rate-limit headers, and resume-safe streams.
 - `no_sdk_retries`, `sdk_max_retries`: switch the SDK's own retries off.
@@ -36,6 +36,7 @@ if TYPE_CHECKING:
         stream_transient,
     )
     from python_wrap.adapters.anthropic import GuardedAnthropic, guard_anthropic
+    from python_wrap.adapters.bedrock import GuardedBedrock, guard_bedrock
     from python_wrap.adapters.google_genai import GuardedGoogleGenAI, guard_google_genai
     from python_wrap.adapters.langchain import (
         GuardedChatModel,
@@ -66,6 +67,8 @@ _EXPORTS: dict[str, str] = {
     "guard_anthropic": "anthropic",
     "GuardedGoogleGenAI": "google_genai",
     "guard_google_genai": "google_genai",
+    "GuardedBedrock": "bedrock",
+    "guard_bedrock": "bedrock",
     "GuardedChatModel": "langchain",
     "GuardedEmbeddings": "langchain",
     "PythonWrapCallback": "langchain",
@@ -77,6 +80,7 @@ __all__ = [
     "CacheGuard",
     "CacheStats",
     "GuardedAnthropic",
+    "GuardedBedrock",
     "GuardedChatModel",
     "GuardedClient",
     "GuardedEmbeddings",
@@ -88,6 +92,7 @@ __all__ = [
     "StreamInterrupted",
     "StreamedToolCall",
     "guard_anthropic",
+    "guard_bedrock",
     "guard_chat_model",
     "guard_embeddings",
     "guard_google_genai",
