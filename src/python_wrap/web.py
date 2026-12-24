@@ -643,7 +643,9 @@ class _Resilience:
         trust_deadline: bool,
         echo_request_id: bool,
         expose_errors: bool,
+        priority: Callable[[Any], str] | None = None,
     ) -> None:
+        self.priority = priority
         if drain is True:
             from python_wrap.lifecycle import shutdown
 
@@ -660,11 +662,17 @@ class _Resilience:
             503, "Service Unavailable", "the service is shutting down", {"Retry-After": "5"}
         )
 
-    def admit(self, enter: str) -> Any:
-        """The bulkhead as a context manager; a limiter's `acquire()` yields a `Permit`."""
+    def admit(self, enter: str, request: Any = None) -> Any:
+        """The bulkhead as a context manager; a limiter's `acquire()` yields a `Permit`.
+
+        With a `priority` hook, `request` (ASGI scope / WSGI environ) picks the class.
+        """
         b = self.bulkhead
         if b is None:
             return contextlib.nullcontext()
+        if self.priority is not None:
+            prio = self.priority(request)
+            return b.permit(prio) if hasattr(b, "permit") else b.acquire(priority=prio)
         return b if hasattr(b, enter) else b.acquire()
 
     def context(self, headers: Any) -> Any:
@@ -717,6 +725,8 @@ class ResilienceMiddleware:
         expose_errors: Map uncaught `RateLimitExceeded`, `CircuitOpenError`,
             `BulkheadFull` and `TimeoutExpired` to ``problem+json`` (only before the
             response has started).
+        priority: Optional ``scope -> "low" | "normal" | "critical"`` hook; the result is
+            passed to the bulkhead's priority-aware admission.
 
     Example:
         >>> async def app(scope, receive, send): ...
@@ -733,10 +743,11 @@ class ResilienceMiddleware:
         trust_deadline: bool = False,
         echo_request_id: bool = True,
         expose_errors: bool = True,
+        priority: Callable[[Any], str] | None = None,
     ) -> None:
         self.app = app
         self._r = _Resilience(
-            bulkhead, drain, timeout, trust_deadline, echo_request_id, expose_errors
+            bulkhead, drain, timeout, trust_deadline, echo_request_id, expose_errors, priority
         )
 
     @staticmethod
@@ -778,7 +789,7 @@ class ResilienceMiddleware:
         try:
             with r.context(scope.get("headers", [])) as ctx:
                 state["rid"] = ctx.request_id
-                async with r.admit("__aenter__"):
+                async with r.admit("__aenter__", scope):
                     state["admitted"] = True
                     await self.app(scope, receive, wrapped_send)
         except Exception as exc:
@@ -806,10 +817,11 @@ class WsgiResilienceMiddleware:
         trust_deadline: bool = False,
         echo_request_id: bool = True,
         expose_errors: bool = True,
+        priority: Callable[[Any], str] | None = None,
     ) -> None:
         self.app = app
         self._r = _Resilience(
-            bulkhead, drain, timeout, trust_deadline, echo_request_id, expose_errors
+            bulkhead, drain, timeout, trust_deadline, echo_request_id, expose_errors, priority
         )
 
     def __call__(
@@ -833,7 +845,7 @@ class WsgiResilienceMiddleware:
             try:
                 with r.context(headers_in) as ctx:
                     state["rid"] = ctx.request_id
-                    with r.admit("__enter__"):
+                    with r.admit("__enter__", environ):
                         state["admitted"] = True
                         result = self.app(environ, wrapped_start)
                         try:

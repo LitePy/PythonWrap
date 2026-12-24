@@ -26,6 +26,8 @@ from python_wrap.errors import BulkheadFull
 
 __all__ = ["Bulkhead", "Limited", "limit_concurrency"]
 
+_PRIORITIES = ("low", "normal", "critical")
+
 R_co = TypeVar("R_co", covariant=True)
 T = TypeVar("T")
 P2 = ParamSpec("P2")
@@ -107,6 +109,11 @@ class Bulkhead:
         shadow: Audit-only mode: a call that finds the bulkhead full runs anyway (no
             waiting, no error) and emits ``bulkhead.would_reject`` instead. Not
             available with a shared ``backend``.
+        low_priority_share: With a priority given (`permit`, `acquire(priority=...)`),
+            ``"low"`` calls are shed once `active` reaches this share of `max_concurrent`.
+        normal_priority_share: Same for ``"normal"`` calls; the default ``1.0`` never sheds
+            them early. Lower it to reserve headroom for ``"critical"`` calls, which may
+            use every slot. Calls without a priority (`with bulkhead:`) are never shed early.
 
     Raises:
         ValueError: An argument is out of range.
@@ -150,7 +157,14 @@ class Bulkhead:
         on_backend_error: str | None = None,
         retry_backend_after: float = 1.0,
         shadow: bool = False,
+        low_priority_share: float = 0.7,
+        normal_priority_share: float = 1.0,
     ) -> None:
+        if not 0 < low_priority_share <= normal_priority_share <= 1:
+            raise ValueError(
+                "need 0 < low_priority_share <= normal_priority_share <= 1, got "
+                f"{low_priority_share} and {normal_priority_share}"
+            )
         if shadow and backend is not None:
             raise ValueError("shadow is not supported with a shared backend")
         if isinstance(max_concurrent, bool) or not isinstance(max_concurrent, int):
@@ -185,6 +199,8 @@ class Bulkhead:
         self.timeout = timeout
         self.name = name
         self.shadow = bool(shadow)
+        self.low_priority_share = low_priority_share
+        self.normal_priority_share = normal_priority_share
         self._lock = _fork.ForkSafeLock()
         self._thread_semaphore = threading.BoundedSemaphore(max_concurrent)
         self._thread_pool = _Pool()
@@ -282,14 +298,56 @@ class Bulkhead:
             active, waiting = pool.active, pool.waiting
         return self._full(f"no slot freed up within {self.timeout}s", active, waiting)
 
-    # -- sync ---------------------------------------------------------------------------
+    def _shed_check(self, priority: str | None) -> None:
+        """Reject (or, in shadow mode, report) a call whose priority class is over its share."""
+        if priority is None:
+            return
+        if priority not in _PRIORITIES:
+            raise ValueError(f"priority must be one of {_PRIORITIES}, got {priority!r}")
+        share = {"low": self.low_priority_share, "normal": self.normal_priority_share}.get(priority)
+        if share is None or share >= 1:
+            return
+        limit = max(1, int(self.max_concurrent * share))
+        active, waiting = self.active, self.waiting
+        if active < limit:
+            return
+        if self.shadow:
+            _core.emit(
+                "bulkhead.would_reject", self.name or "bulkhead", active=active, waiting=waiting
+            )
+            return
+        raise self._full(
+            f"{priority} priority is shed at {limit} of {self.max_concurrent} slots",
+            active,
+            waiting,
+        )
 
-    def acquire(self) -> None:
-        """Take a slot, blocking the thread while waiting. Prefer `with bulkhead:`.
+    def permit(self, priority: str = "normal") -> _PriorityPermit:
+        """A `with` / `async with` guard that admits the call at `priority`.
+
+        Args:
+            priority: `"low"`, `"normal"` or `"critical"`.
 
         Raises:
-            BulkheadFull: The queue is full, or `timeout` expired.
+            ValueError: Unknown priority.
         """
+        if priority not in _PRIORITIES:
+            raise ValueError(f"priority must be one of {_PRIORITIES}, got {priority!r}")
+        return _PriorityPermit(self, priority)
+
+    # -- sync ---------------------------------------------------------------------------
+
+    def acquire(self, *, priority: str | None = None) -> None:
+        """Take a slot, blocking the thread while waiting. Prefer `with bulkhead:`.
+
+        Args:
+            priority: Optional `"low"`, `"normal"` or `"critical"`; see `low_priority_share`.
+
+        Raises:
+            BulkheadFull: The queue is full, `timeout` expired, or the priority is shed.
+            ValueError: Unknown priority.
+        """
+        self._shed_check(priority)
         if self._shared is not None:
             self._shared.acquire()
             return
@@ -353,7 +411,7 @@ class Bulkhead:
                 pool = self._loop_pools[loop] = _AsyncPool(self.max_concurrent)
             return pool
 
-    async def acquire_async(self) -> None:
+    async def acquire_async(self, *, priority: str | None = None) -> None:
         """Take a local slot in the running event loop.
 
         Shared backends require `async with bulkhead` so remote release can be awaited.
@@ -361,7 +419,9 @@ class Bulkhead:
         Raises:
             BulkheadFull: The queue is full, or `timeout` expired.
             RuntimeError: Manual acquisition is requested for a shared backend.
+            ValueError: Unknown priority.
         """
+        self._shed_check(priority)
         if self._shared is not None:
             # release_async is intentionally synchronous for the established local API.
             # Reject manual shared acquisition before taking a remotely renewed lease.
@@ -433,6 +493,39 @@ class Bulkhead:
 
         wrapper.__python_wrap_layer__ = ("bulkhead", self)  # type: ignore[attr-defined]
         return cast(F, wrapper)
+
+
+class _PriorityPermit:
+    """`with` / `async with` guard returned by `Bulkhead.permit`."""
+
+    __slots__ = ("_bulkhead", "_priority")
+
+    def __init__(self, bulkhead: Bulkhead, priority: str) -> None:
+        self._bulkhead, self._priority = bulkhead, priority
+
+    def __enter__(self) -> Bulkhead:
+        self._bulkhead._shed_check(self._priority)
+        return self._bulkhead.__enter__()
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self._bulkhead.__exit__(exc_type, exc, tb)
+
+    async def __aenter__(self) -> Bulkhead:
+        self._bulkhead._shed_check(self._priority)
+        return await self._bulkhead.__aenter__()
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        await self._bulkhead.__aexit__(exc_type, exc, tb)
 
 
 class Limited(Protocol[P, R_co]):
