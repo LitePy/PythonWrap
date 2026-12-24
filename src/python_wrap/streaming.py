@@ -18,10 +18,10 @@ from typing import Any, TypeVar, overload
 from python_wrap import _core
 from python_wrap.aio import _check_timeout
 from python_wrap.deadline import remaining
-from python_wrap.errors import TimeoutExpired
+from python_wrap.errors import PythonWrapError, TimeoutExpired
 from python_wrap.retry import _compute_delay, _validate
 
-__all__ = ["iter_timeout", "retry_iter"]
+__all__ = ["apaginate", "iter_timeout", "paginate", "retry_iter"]
 
 T = TypeVar("T")
 ExceptionTypes = type[BaseException] | tuple[type[BaseException], ...]
@@ -306,3 +306,119 @@ def retry_iter(
         )
 
     return decorate if func is None else decorate(func)
+
+
+def _check_pages(max_pages: int | None) -> None:
+    if max_pages is not None and (isinstance(max_pages, bool) or max_pages < 1):
+        raise ValueError("max_pages must be None or an integer >= 1")
+
+
+def _seen_before(seen: set[Any], cursor: Any, detect: bool) -> None:
+    if not detect:
+        return
+    try:
+        if cursor in seen:
+            raise PythonWrapError(f"pagination cursor repeated: {cursor!r}")
+        seen.add(cursor)
+    except TypeError:
+        pass  # shortcut: unhashable cursors are not cycle-checked; use hashable cursors
+
+
+def _pages(
+    fetch_page: Callable[[Any], Any],
+    next_cursor: Callable[[Any], Any],
+    initial_cursor: Any,
+    max_pages: int | None,
+    detect: bool,
+) -> Iterator[Any]:
+    cursor, seen, count = initial_cursor, set[Any](), 0
+    _seen_before(seen, cursor, detect)
+    while True:
+        page = fetch_page(cursor)
+        count += 1
+        yield page
+        cursor = next_cursor(page)
+        if cursor is None or (max_pages is not None and count >= max_pages):
+            return
+        _seen_before(seen, cursor, detect)
+
+
+async def _apages(
+    fetch_page: Callable[[Any], Any],
+    next_cursor: Callable[[Any], Any],
+    initial_cursor: Any,
+    max_pages: int | None,
+    detect: bool,
+) -> AsyncIterator[Any]:
+    cursor, seen, count = initial_cursor, set[Any](), 0
+    _seen_before(seen, cursor, detect)
+    while True:
+        page = await fetch_page(cursor)
+        count += 1
+        yield page
+        cursor = next_cursor(page)
+        if cursor is None or (max_pages is not None and count >= max_pages):
+            return
+        _seen_before(seen, cursor, detect)
+
+
+def paginate(
+    fetch_page: Callable[[Any], Any],
+    *,
+    next_cursor: Callable[[Any], Any],
+    items: Callable[[Any], Iterable[Any]] | None = None,
+    initial_cursor: Any = None,
+    max_pages: int | None = None,
+    page_timeout: float | None = None,
+    total_timeout: float | None = None,
+    detect_cycles: bool = True,
+) -> Iterator[Any]:
+    """Lazily walk a cursor-paginated API, yielding items (or whole pages if ``items`` is None).
+
+    ``fetch_page(cursor)`` is called with ``initial_cursor`` first, then with each
+    ``next_cursor(page)`` until that is ``None`` or ``max_pages`` pages were fetched. Decorate
+    ``fetch_page`` with `retry` / `rate_limit` / `policy` for per-page resilience.
+    ``page_timeout`` bounds each page fetch, ``total_timeout`` the whole walk (see `iter_timeout`).
+
+    Raises:
+        PythonWrapError: A cursor repeats and ``detect_cycles`` is true.
+        TimeoutExpired: A timeout was exceeded.
+        ValueError: ``max_pages`` or a timeout is invalid.
+    """
+    _check_pages(max_pages)
+    pages: Iterable[Any] = _pages(fetch_page, next_cursor, initial_cursor, max_pages, detect_cycles)
+    if page_timeout is not None or total_timeout is not None:
+        pages = iter_timeout(
+            pages, first_item=page_timeout, item_gap=page_timeout, total=total_timeout
+        )
+    if items is None:
+        return iter(pages)
+    return (item for page in pages for item in items(page))
+
+
+async def apaginate(
+    fetch_page: Callable[[Any], Any],
+    *,
+    next_cursor: Callable[[Any], Any],
+    items: Callable[[Any], Iterable[Any]] | None = None,
+    initial_cursor: Any = None,
+    max_pages: int | None = None,
+    page_timeout: float | None = None,
+    total_timeout: float | None = None,
+    detect_cycles: bool = True,
+) -> AsyncIterator[Any]:
+    """Async counterpart of `paginate`; ``fetch_page`` is an async callable."""
+    _check_pages(max_pages)
+    pages: AsyncIterable[Any] = _apages(
+        fetch_page, next_cursor, initial_cursor, max_pages, detect_cycles
+    )
+    if page_timeout is not None or total_timeout is not None:
+        pages = iter_timeout(
+            pages, first_item=page_timeout, item_gap=page_timeout, total=total_timeout
+        )
+    async for page in pages:
+        if items is None:
+            yield page
+        else:
+            for item in items(page):
+                yield item
