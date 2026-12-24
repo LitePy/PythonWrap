@@ -194,7 +194,7 @@ class SQLiteBreakerState:
         Args:
             breaker: A `CircuitBreaker` (its name and settings are read).
             operation: ``state``, ``admit``, ``success``, ``failure``, ``neutral``,
-                ``reset`` or ``force_open``.
+                ``reset``, ``force_open`` or ``force_close``.
             generation: The generation the call was admitted under; outcomes from an
                 older generation are ignored.
             trial: Whether the call was a half-open trial.
@@ -293,6 +293,11 @@ class SQLiteBreakerState:
         elif op == "force_open":
             state, opened, trials = "open", now, 0
             gen += 1
+        elif op == "force_close":
+            state, failures, trials, successes, opened = "closed", 0, 0, 0, 0
+            gen += 1
+            conn.execute("DELETE FROM breaker_failures WHERE name=?", (name,))
+            conn.execute("DELETE FROM breaker_slots WHERE name=?", (name,))
         else:
             if state == "open" and now - opened >= reset:
                 state, trials, successes = "half_open", 0, 0

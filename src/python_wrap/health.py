@@ -12,6 +12,8 @@ from python_wrap import _fork
 
 __all__ = ["HealthRegistry", "health"]
 
+_KINDS = ("readiness", "liveness", "both")
+
 
 class HealthRegistry:
     """Register named components; report structural state without calling user functions.
@@ -24,32 +26,50 @@ class HealthRegistry:
         self._lock = _fork.ForkSafeLock()
         self._objects: dict[str, weakref.ref[Any]] = {}
         self._checks: dict[str, Callable[[], Any]] = {}
+        self._kinds: dict[str, str] = {}
 
-    def register(self, name: str, component: Any) -> None:
+    @staticmethod
+    def _check_kind(kind: str) -> str:
+        if kind not in _KINDS:
+            raise ValueError("kind must be 'readiness', 'liveness' or 'both'")
+        return kind
+
+    def register(self, name: str, component: Any, kind: str = "readiness") -> None:
+        """Register a component; ``kind`` picks the probe(s) it counts toward."""
         if not name:
             raise ValueError("health name must not be empty")
+        self._check_kind(kind)
         ref = weakref.ref(component)
         with self._lock:
             self._objects[name] = ref
             self._checks.pop(name, None)
+            self._kinds[name] = kind
 
-    def register_check(self, name: str, check: Callable[[], Any]) -> None:
+    def register_check(self, name: str, check: Callable[[], Any], kind: str = "readiness") -> None:
         """Register a synchronous checker returning bool or a dict with a healthy bool."""
         if not name or inspect.iscoroutinefunction(check):
             raise ValueError("health checks need a name and a synchronous checker")
+        self._check_kind(kind)
         with self._lock:
             self._checks[name] = check
             self._objects.pop(name, None)
+            self._kinds[name] = kind
 
     def unregister(self, name: str) -> None:
         with self._lock:
             self._objects.pop(name, None)
             self._checks.pop(name, None)
+            self._kinds.pop(name, None)
 
-    def report(self) -> dict[str, Any]:
+    def report(self, *, _probe: str | None = None) -> dict[str, Any]:
         with self._lock:
             objects = list(self._objects.items())
             checks = list(self._checks.items())
+            kinds = dict(self._kinds)
+        if _probe is not None:
+            wanted = {n: k for n, k in kinds.items() if k in (_probe, "both")}
+            objects = [i for i in objects if i[0] in wanted]
+            checks = [i for i in checks if i[0] in wanted]
         result: dict[str, Any] = {}
         for name, ref in objects:
             obj = ref()
@@ -91,6 +111,25 @@ class HealthRegistry:
             except Exception as exc:
                 result[name] = {"healthy": False, "error": type(exc).__name__}
         return result
+
+    def _probe(self, probe: str) -> dict[str, Any]:
+        components = self.report(_probe=probe)
+        ok = all(d["healthy"] for d in components.values())
+        return {"status": "ok" if ok else "down", "healthy": ok, "components": components}
+
+    def liveness(self) -> dict[str, Any]:
+        """Components of kind ``liveness``/``both`` only: is this process itself broken?"""
+        return self._probe("liveness")
+
+    def readiness(self) -> dict[str, Any]:
+        """Components of kind ``readiness``/``both``: should this instance receive traffic?"""
+        return self._probe("readiness")
+
+    def is_live(self) -> bool:
+        return bool(self.liveness()["healthy"])
+
+    def is_ready(self) -> bool:
+        return bool(self.readiness()["healthy"])
 
     def summary(self, *, critical: Iterable[str] | None = None) -> dict[str, Any]:
         """An overall status for load balancers and dashboards.

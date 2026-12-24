@@ -70,6 +70,9 @@ if op=='reset' then
  redis.call('DEL',KEYS[2],KEYS[3])
  redis.call('HSET',KEYS[1],'total_failures',0,'total_successes',0,'total_rejected',0)
 elseif op=='force_open' then state='open'; opened=now; trials=0; gen=gen+1
+elseif op=='force_close' then
+ state='closed'; failures=0; trials=0; successes=0; opened=0; gen=gen+1
+ redis.call('DEL',KEYS[2],KEYS[3])
 else
  if state=='open' and now-opened>=reset then
   state='half_open'; gen=gen+1; trials=0; successes=0
@@ -414,11 +417,18 @@ class RedisBreakerState:
                     del self._cache[breaker.name]
                 return None, 0, 0
             generation = data["generation"]
-            if operation in {"failure", "reset", "force_open"} or now - read_at >= self.state_ttl:
+            if (
+                operation in {"failure", "reset", "force_open", "force_close"}
+                or now - read_at >= self.state_ttl
+            ):
                 # The store answers; a failure (or a refresh) carries batched successes first.
                 if not peek:
                     entry[2], entry[3] = 0, now
-                    return None, 0 if operation in {"reset", "force_open"} else pending, generation
+                    return (
+                        None,
+                        0 if operation in {"reset", "force_open", "force_close"} else pending,
+                        generation,
+                    )
                 return None, 0, 0
             if operation == "success":
                 pending += 1

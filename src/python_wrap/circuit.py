@@ -402,6 +402,24 @@ class CircuitBreaker:
             self._open()
         self._notify()
 
+    def force_close(self) -> None:
+        """Close immediately and clear failure counters (shared backends: for every process)."""
+        if self._try("force_close") is None:
+            self._local_force_close()
+
+    def _local_force_close(self) -> None:
+        with self._lock:
+            self._failure_times.clear()
+            self._slots.clear()
+            if self._state is not CircuitState.CLOSED:
+                self._log.info("circuit %s forced closed", self.name)
+                self._set_state(CircuitState.CLOSED)
+            self._failures = 0
+            self._trials = 0
+            self._trial_successes = 0
+            self._generation += 1
+        self._notify()
+
     def _try(
         self, operation: str, generation: int = 0, trial: bool = False, slow: bool = False
     ) -> dict[str, Any] | None:
@@ -462,6 +480,13 @@ class CircuitBreaker:
             return self.force_open()
         if await self._atry("force_open") is None:
             self._local_force_open()
+
+    async def aforce_close(self) -> None:
+        """`force_close` for a breaker with an async backend (works for any breaker)."""
+        if not self._async_backend:
+            return self.force_close()
+        if await self._atry("force_close") is None:
+            self._local_force_close()
 
     def _bypass(self) -> bool:
         return self._monitor is not None and self._monitor.mode == "allow"

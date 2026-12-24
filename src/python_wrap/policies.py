@@ -83,6 +83,48 @@ class RedisSource:
         return json.loads(raw.decode() if isinstance(raw, bytes) else raw)
 
 
+class _DocSource:
+    """Parse a stored JSON (else TOML) document; a missing document is an empty mapping."""
+
+    def __init__(self, fetch: Callable[[], Any]) -> None:
+        self.fetch = fetch
+
+    def read(self) -> Any:
+        raw = self.fetch()
+        if raw is None:
+            return {}
+        text = raw.decode() if isinstance(raw, (bytes, bytearray)) else str(raw)
+        try:
+            return json.loads(text)
+        except ValueError:
+            return _load_toml_module().loads(text)
+
+
+def _sql_scalar(engine: Any, query: str) -> Any:
+    if hasattr(engine, "cursor"):  # DB-API connection
+        cur = engine.cursor()
+        try:
+            cur.execute(query)
+            row = cur.fetchone()
+        finally:
+            cur.close()
+        return None if row is None else row[0]
+    if hasattr(engine, "connect"):  # SQLAlchemy engine
+        with engine.connect() as conn:
+            row = conn.execute(_sa_text(query)).fetchone()
+    else:  # SQLAlchemy connection
+        row = engine.execute(_sa_text(query)).fetchone()
+    return None if row is None else row[0]
+
+
+def _sa_text(query: str) -> Any:
+    try:
+        from sqlalchemy import text
+    except ImportError:  # duck-typed engines accept plain strings
+        return query
+    return text(query)
+
+
 class Watch:
     """A running `PolicyRegistry.watch`; ``stop()`` ends it.
 
@@ -98,9 +140,11 @@ class Watch:
         *,
         strict: bool = True,
         jitter: float = 0,
+        on_error: Callable[[Exception], None] | None = None,
     ):
         self.registry, self.source, self.interval = registry, source, interval
         self.jitter = jitter
+        self.on_error = on_error
         self._last_error: tuple[type[Exception], str] | None = None
         self._stop = threading.Event()
         self._last: str | None = None
@@ -165,6 +209,11 @@ class Watch:
             kind = type(exc).__name__
             message = "Policy source read or validation failed"
             _core.emit("config.rejected", "policies", error=kind, message=message)
+            if self.on_error is not None:
+                try:
+                    self.on_error(exc)
+                except Exception:  # a broken callback must not kill the poll thread
+                    _core.get_logger(None).warning("policy on_error callback failed")
             error = (type(exc), str(exc))
             if error != self._last_error:
                 _core.get_logger(None).warning("%s (%s)", message, kind)
@@ -265,7 +314,13 @@ class PolicyRegistry:
             watch.ensure_running()
 
     def watch(
-        self, source: PolicySource, interval: float = 30, *, strict: bool = True, jitter: float = 0
+        self,
+        source: PolicySource,
+        interval: float = 30,
+        *,
+        strict: bool = True,
+        jitter: float = 0,
+        on_error: Callable[[Exception], None] | None = None,
     ) -> Watch:
         """Poll ``source`` every ``interval`` seconds and apply each changed mapping.
 
@@ -282,9 +337,51 @@ class PolicyRegistry:
             raise ValueError("interval must be positive")
         if not 0 <= jitter < 1:
             raise ValueError("jitter must be in [0, 1)")
-        watch = Watch(self, source, interval, strict=strict, jitter=jitter)
+        watch = Watch(self, source, interval, strict=strict, jitter=jitter, on_error=on_error)
         self._watches.append(watch)
         return watch
+
+    def watch_redis(
+        self,
+        redis_client: Any,
+        key: str,
+        *,
+        interval: float = 5.0,
+        jitter: float = 0.0,
+        strict: bool = True,
+        on_error: Callable[[Exception], None] | None = None,
+    ) -> Watch:
+        """`watch` a JSON or TOML policy document stored in one Redis string key."""
+        return self.watch(
+            _DocSource(lambda: redis_client.get(key)),
+            interval,
+            strict=strict,
+            jitter=jitter,
+            on_error=on_error,
+        )
+
+    def watch_sql(
+        self,
+        engine: Any,
+        query: str,
+        *,
+        interval: float = 5.0,
+        jitter: float = 0.0,
+        strict: bool = True,
+        on_error: Callable[[Exception], None] | None = None,
+    ) -> Watch:
+        """`watch` a JSON/TOML document read from column one of row one of ``query``.
+
+        ``engine`` is a SQLAlchemy engine/connection (``connect()``/``execute``) or a DB-API
+        connection (``cursor()``). The query is trusted application code, never user input.
+        """
+        return self.watch(
+            _DocSource(lambda: _sql_scalar(engine, query)),
+            interval,
+            strict=strict,
+            jitter=jitter,
+            on_error=on_error,
+        )
 
     def register(self, name: str, **settings: Any) -> None:
         """Atomically replace one named policy after validating its full configuration."""
