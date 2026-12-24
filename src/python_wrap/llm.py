@@ -83,6 +83,7 @@ __all__ = [
     "default_prices",
     "estimate_tokens",
     "fallback_models",
+    "is_context_overflow",
     "llm_cache",
     "llm_retry",
     "llm_retry_after",
@@ -233,6 +234,48 @@ def _is_refusal(exc: BaseException) -> bool:
     return bool(_body_codes(exc) & _REFUSAL_CODES)
 
 
+_OVERFLOW_PHRASES = (
+    "context_length_exceeded",  # OpenAI code
+    "maximum context length",  # OpenAI message
+    "context window",
+    "prompt is too long",  # Anthropic
+    "exceeds the maximum number of tokens",  # Gemini
+    "too many input tokens",  # Bedrock
+    "input is too long",  # Bedrock
+)
+
+
+def is_context_overflow(exc: BaseException) -> bool:
+    """True when ``exc`` says the prompt (or prompt plus ``max_tokens``) does not fit.
+
+    Recognises the OpenAI (``context_length_exceeded``, "maximum context length"),
+    Anthropic ("prompt is too long", ``max_tokens`` larger than the window), Gemini
+    (``INVALID_ARGUMENT`` "exceeds the maximum number of tokens") and Bedrock
+    (``ValidationException`` "too many input tokens") wordings, from the error body,
+    code and message. Retrying the same request cannot help; shorten the input
+    (see ``llm_retry(on_context_overflow=...)``). 429 rate-limit errors never match.
+
+    Args:
+        exc: The exception an LLM call raised.
+
+    Returns:
+        Whether the request was too large for the model's context window.
+    """
+    if _status(exc) == 429:
+        return False
+    codes = _body_codes(exc)
+    if "context_length_exceeded" in codes:
+        return True
+    names = " ".join(klass.__name__ for klass in type(exc).__mro__)
+    text = f"{exc} {' '.join(codes)} {names}".casefold()
+    if any(phrase in text for phrase in _OVERFLOW_PHRASES):
+        return True
+    if "max_tokens" in text and any(w in text for w in ("exceed", ">", "too large", "greater")):
+        return True
+    tokens = "token" in text and any(w in text for w in ("limit", "exceed", "too long"))
+    return tokens and ("invalid_argument" in text or "validationexception" in text)
+
+
 def llm_transient(exc: BaseException) -> bool:
     """True when an LLM call that raised ``exc`` is worth retrying.
 
@@ -267,7 +310,7 @@ def llm_transient(exc: BaseException) -> bool:
     """
     if isinstance(exc, (CircuitOpenError, BudgetExceeded)):
         return False
-    if _is_refusal(exc):
+    if _is_refusal(exc) or is_context_overflow(exc):
         return False
     status = _status(exc)
     if status is not None:
@@ -319,6 +362,10 @@ def llm_retry(
     retry_if: Callable[[BaseException], bool] | None = None,
     owns_retries: bool = False,
     client: Any = None,
+    on_context_overflow: Callable[
+        [tuple[Any, ...], dict[str, Any]], tuple[tuple[Any, ...], dict[str, Any]]
+    ]
+    | None = None,
 ) -> _Decorator[..., Any]:
     """A `retry` configured for LLM APIs.
 
@@ -347,6 +394,10 @@ def llm_retry(
             retries off as well (`python_wrap.adapters.no_sdk_retries`).
         client: The SDK client the function calls. Only its ``max_retries`` setting is
             read, so ``doctor`` can warn (PW018) while the SDK still retries underneath.
+        on_context_overflow: ``f(args, kwargs) -> (args, kwargs)``. When the call fails
+            with a context-length error (`is_context_overflow`), it is called once to
+            compact or truncate the inputs and the call is retried once with the result
+            (a fresh retry loop). A second overflow propagates.
 
     Returns:
         A decorator for sync or async functions.
@@ -400,6 +451,26 @@ def llm_retry(
         # Inside an owner every llm_retry makes one attempt; so does an owner inside a loop.
         return state == "owner" or (owns_retries and state is not None)
 
+    def compact(call: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+        try:
+            return call(*args, **kwargs)
+        except Exception as exc:
+            if on_context_overflow is None or not is_context_overflow(exc):
+                raise
+            args, kwargs = on_context_overflow(args, kwargs)
+        return call(*args, **kwargs)
+
+    async def acompact(
+        call: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]
+    ) -> Any:
+        try:
+            return await call(*args, **kwargs)
+        except Exception as exc:
+            if on_context_overflow is None or not is_context_overflow(exc):
+                raise
+            args, kwargs = on_context_overflow(args, kwargs)
+        return await call(*args, **kwargs)
+
     def decorate(func: Callable[P, R]) -> Callable[P, R]:
         looped: Callable[..., Any] = inner(func)
         wrapper: Any
@@ -410,10 +481,10 @@ def llm_retry(
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
                 state = _active_retry_scope()
                 if single(state):
-                    return await afunc(*args, **kwargs)
+                    return await acompact(afunc, args, kwargs)
                 token = _RETRY_SCOPE.set((state if state == "owner" else mark, _retry_identity()))
                 try:
-                    return await looped(*args, **kwargs)
+                    return await acompact(looped, args, kwargs)
                 finally:
                     _RETRY_SCOPE.reset(token)
 
@@ -424,10 +495,10 @@ def llm_retry(
             def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
                 state = _active_retry_scope()
                 if single(state):
-                    return func(*args, **kwargs)
+                    return compact(func, args, kwargs)
                 token = _RETRY_SCOPE.set((state if state == "owner" else mark, _retry_identity()))
                 try:
-                    return looped(*args, **kwargs)
+                    return compact(looped, args, kwargs)
                 finally:
                     _RETRY_SCOPE.reset(token)
 
@@ -1043,6 +1114,9 @@ class Budget:
         usage: UsageReader | None = None,
         name: str = "budget",
         backend: BudgetBackend | None = None,
+        shadow: bool = False,
+        soft_ratio: float | None = None,
+        on_soft_limit: Callable[[str, Spend], None] | None = None,
     ) -> None:
         if tokens is None and usd is None:
             raise ValueError("a Budget needs tokens= or usd= (or both)")
@@ -1066,6 +1140,16 @@ class Budget:
             )
         if not name:
             raise ValueError("name must not be empty")
+        if soft_ratio is not None and not (
+            isinstance(soft_ratio, (int, float)) and 0 < soft_ratio < 1
+        ):
+            raise ValueError(f"soft_ratio must be between 0 and 1 (exclusive), got {soft_ratio!r}")
+        if on_soft_limit is not None and soft_ratio is None:
+            raise ValueError("on_soft_limit needs soft_ratio=")
+        self.shadow = bool(shadow)
+        self.soft_ratio, self.on_soft_limit = soft_ratio, on_soft_limit
+        self._soft_fired: set[str] = set()
+        self._soft_lock = _fork.ForkSafeLock()
         self.tokens, self.usd, self.per, self.key = tokens, usd, per, key
         self.period, self.prices, self.model, self.usage = period, prices, model, usage
         self.name = name
@@ -1112,7 +1196,9 @@ class Budget:
 
     def _close_run(self, token: contextvars.Token[Mapping[str, str]], run: str) -> None:
         _RUNS.reset(token)
-        self.backend.delete(self._qualify(f"run:{run}"))
+        scope = self._qualify(f"run:{run}")
+        self.backend.delete(scope)
+        self._soft_fired.discard(scope)
 
     def run(self) -> _RunScope:
         """Open a new run scope: ``with budget.run():`` or ``async with budget.run():``.
@@ -1159,14 +1245,78 @@ class Budget:
     def _check(self, scope: str, function: str) -> None:
         spend = self._read(scope)
         if self._over(spend):
-            raise self._refuse(function, spend)
+            if not self.shadow:
+                raise self._refuse(function, spend)
+            _core.emit(
+                "budget.would_exceed",
+                self.name,
+                scope=self.per,
+                tokens=spend.tokens,
+                usd=spend.usd,
+                limit_tokens=self.tokens,
+                limit_usd=self.usd,
+            )
+
+    def _ratio(self, spend: Spend) -> float:
+        """The largest used share of any limit (0 when there is no soft_ratio)."""
+        shares = []
+        if self.tokens is not None:
+            shares.append(spend.tokens / self.tokens)
+        if self.usd is not None:
+            shares.append(spend.usd / self.usd)
+        return max(shares)
+
+    def _soft_over(self, spend: Spend) -> bool:
+        return self.soft_ratio is not None and self._ratio(spend) >= self.soft_ratio
+
+    def _soft_check(self, scope: str, spend: Spend) -> None:
+        if not self._soft_over(spend):
+            return
+        with self._soft_lock:
+            if scope in self._soft_fired:
+                return
+            self._soft_fired.add(scope)
+        _core.emit(
+            "budget.soft_limit",
+            self.name,
+            scope=self.per,
+            tokens=spend.tokens,
+            usd=spend.usd,
+            ratio=self._ratio(spend),
+        )
+        if self.on_soft_limit is not None:
+            try:
+                self.on_soft_limit(scope, spend)
+            except Exception:
+                _core.get_logger().exception("budget %r on_soft_limit callback failed", self.name)
+
+    def is_soft_exceeded(self, key: Any = None, run: Any = None) -> bool:
+        """True once the scope's spend has reached ``soft_ratio`` of a limit.
+
+        Use it to switch to a cheaper model before the hard limit. Always False
+        without ``soft_ratio``.
+
+        Args:
+            key: The key, for ``per="key"`` budgets.
+            run: A run id or ``budget.run()`` scope, to ask about a run other than the
+                current one.
+        """
+        if self.soft_ratio is None:
+            return False
+        if run is not None:
+            run_id = run if isinstance(run, str) else run._run
+            return self._soft_over(self._read(self._qualify(f"run:{run_id}")))
+        return self._soft_over(self.spent(key=key))
 
     def _add(self, scope: str, usage: Usage | None) -> Spend:
         if usage is None:
             return self._read(scope)
         usd = _cost(usage, self.prices, self.model) if self.usd is not None or self.prices else 0.0
         tokens, total_usd = self.backend.add(scope, usage.total_tokens, usd, self.period)
-        return Spend(tokens, total_usd)
+        spend = Spend(tokens, total_usd)
+        if self.soft_ratio is not None:
+            self._soft_check(scope, spend)
+        return spend
 
     def record(self, response: Any, *, key: Any = None) -> Spend:
         """Add a response's (or a `Usage`'s) tokens to the current scope by hand.
@@ -1203,7 +1353,9 @@ class Budget:
         """Forget the current scope's spend (for ``per="key"``, of ``key``)."""
         if self.per == "key" and key is None:
             raise ValueError('reset() on a per="key" budget needs key=')
-        self.backend.delete(self._scope_key((), {}, key if self.per == "key" else _MISSING))
+        scope = self._scope_key((), {}, key if self.per == "key" else _MISSING)
+        self.backend.delete(scope)
+        self._soft_fired.discard(scope)
 
     # -- decorator ---------------------------------------------------------------
     def __call__(self, func: Callable[P, R]) -> Callable[P, R]:
@@ -1271,6 +1423,9 @@ def budget(
     usage: UsageReader | None = None,
     name: str = "budget",
     backend: BudgetBackend | None = None,
+    shadow: bool = False,
+    soft_ratio: float | None = None,
+    on_soft_limit: Callable[[str, Spend], None] | None = None,
 ) -> Budget:
     """Build a `Budget`; ``@budget(tokens=50_000, per="key", key=...)`` decorates directly.
 

@@ -54,6 +54,54 @@ def _apply_one(decorator: _Decorator, target: Any) -> Any:
     return decorator(target)
 
 
+_GUARD_ROLES = ("limiter", "bulkhead", "breaker")
+
+
+def _shadow_clone(guard: Any) -> Any:
+    """A copy of a guard sharing its state but with ``shadow`` on; the original is untouched."""
+    from python_wrap import _fork
+    from python_wrap.bulkhead import Bulkhead
+
+    if isinstance(guard, Bulkhead) and getattr(guard, "_shared", None) is not None:
+        raise ValueError("shadow is not supported with a shared backend")
+    clone = object.__new__(type(guard))  # copy.copy would hit the pickle refusal
+    clone.__dict__.update(guard.__dict__)
+    clone.shadow = True
+    if hasattr(clone, "_reset_after_fork"):
+        _fork.register(clone)
+    return clone
+
+
+def _apply_shadow(role: str, decorator: _Decorator, target: Any) -> Any:
+    from python_wrap.bulkhead import Bulkhead
+    from python_wrap.circuit import CircuitBreaker
+    from python_wrap.llm import Budget
+    from python_wrap.ratelimit import RateLimiter, limiter_of
+
+    if isinstance(decorator, (CircuitBreaker, RateLimiter, Bulkhead, Budget)):
+        return _apply_one(_shadow_clone(decorator), target)
+    result = _apply_one(decorator, target)
+    if role not in _GUARD_ROLES:
+        return result
+    inner = result.__func__ if isinstance(result, (staticmethod, classmethod)) else result
+    guard_by_role = {
+        "breaker": getattr(inner, "breaker", None),
+        "bulkhead": getattr(inner, "bulkhead", None),
+        "limiter": limiter_of(inner),
+    }
+    guard = guard_by_role.get(role)
+    if isinstance(guard, (CircuitBreaker, RateLimiter, Bulkhead)):
+        if isinstance(guard, Bulkhead) and getattr(guard, "_shared", None) is not None:
+            raise ValueError("shadow is not supported with a shared backend")
+        guard.shadow = True  # the decorator built this guard itself, nothing else uses it
+        return result
+    raise TypeError(
+        f"policy(shadow=True): the {role}= decorator {decorator!r} is not a CircuitBreaker, "
+        "RateLimiter, Bulkhead, Budget, circuit_breaker(), rate_limit() or limit_concurrency(); "
+        "it cannot be made audit-only"
+    )
+
+
 class Policy:
     """An immutable, named bundle of decorators applied in a fixed, correct order.
 
@@ -72,12 +120,13 @@ class Policy:
         ```
     """
 
-    __slots__ = ("_inner", "_name", "_outer", "_roles")
+    __slots__ = ("_inner", "_name", "_outer", "_roles", "_shadow")
 
     _name: str | None
     _outer: tuple[_Decorator, ...]
     _inner: tuple[_Decorator, ...]
     _roles: dict[str, tuple[_Decorator, ...]]
+    _shadow: bool
 
     def __reduce__(self) -> NoReturn:
         raise TypeError(
@@ -93,11 +142,13 @@ class Policy:
         outer: tuple[_Decorator, ...],
         inner: tuple[_Decorator, ...],
         roles: Mapping[str, tuple[_Decorator, ...]],
+        shadow: bool = False,
     ) -> None:
         object.__setattr__(self, "_name", name)
         object.__setattr__(self, "_outer", outer)
         object.__setattr__(self, "_inner", inner)
         object.__setattr__(self, "_roles", dict(roles))
+        object.__setattr__(self, "_shadow", bool(shadow))
 
     def __setattr__(self, key: str, value: Any) -> None:
         raise AttributeError("Policy is immutable; use .with_(...) to derive a variant")
@@ -119,12 +170,20 @@ class Policy:
         names += ["inner"] * len(self._inner)
         return tuple(names)
 
-    def _layers(self) -> list[_Decorator]:
-        layers: list[_Decorator] = list(self._outer)
+    @property
+    def shadow(self) -> bool:
+        """True when guards in this policy run in audit-only (shadow) mode."""
+        return self._shadow
+
+    def _tagged(self) -> list[tuple[str, _Decorator]]:
+        layers: list[tuple[str, _Decorator]] = [("outer", d) for d in self._outer]
         for role in ROLES:
-            layers.extend(self._roles.get(role, ()))
-        layers.extend(self._inner)
+            layers.extend((role, d) for d in self._roles.get(role, ()))
+        layers.extend(("inner", d) for d in self._inner)
         return layers
+
+    def _layers(self) -> list[_Decorator]:
+        return [decorator for _, decorator in self._tagged()]
 
     def apply(self, func: F) -> F:
         """Decorate `func` with every layer in the policy's order.
@@ -136,8 +195,11 @@ class Policy:
             The decorated function (same type as `func`).
         """
         result: Any = func
-        for decorator in reversed(self._layers()):
-            result = _apply_one(decorator, result)
+        for role, decorator in reversed(self._tagged()):
+            if self._shadow:
+                result = _apply_shadow(role, decorator, result)
+            else:
+                result = _apply_one(decorator, result)
         return cast(F, result)
 
     def __call__(self, func: F) -> F:
@@ -147,7 +209,7 @@ class Policy:
         """Return a new policy with some roles replaced.
 
         Args:
-            **changes: Any role name, `outer`, `inner` or `name`. A value of
+            **changes: Any role name, `outer`, `inner`, `name` or `shadow`. A value of
                 ``None`` removes that role; otherwise it replaces it.
 
         Returns:
@@ -156,7 +218,7 @@ class Policy:
         Raises:
             TypeError: For an unknown keyword or a non-callable decorator.
         """
-        known = {*ROLES, "outer", "inner", "name"}
+        known = {*ROLES, "outer", "inner", "name", "shadow"}
         unknown = set(changes) - known
         if unknown:
             raise TypeError(f"unknown policy option(s): {', '.join(sorted(unknown))}")
@@ -169,6 +231,7 @@ class Policy:
             outer=_as_tuple("outer", changes["outer"]) if "outer" in changes else self._outer,
             inner=_as_tuple("inner", changes["inner"]) if "inner" in changes else self._inner,
             roles=roles,
+            shadow=bool(changes["shadow"]) if "shadow" in changes else self._shadow,
         )
 
     def explain(self, *, idempotent: bool = True) -> Any:
@@ -188,7 +251,8 @@ class Policy:
     def __repr__(self) -> str:
         order = " > ".join(self.order) or "(empty)"
         label = f"{self._name!r}, " if self._name else ""
-        return f"Policy({label}{order})"
+        mark = ", shadow" if self._shadow else ""
+        return f"Policy({label}{order}{mark})"
 
 
 def policy(
@@ -206,6 +270,7 @@ def policy(
     guard: _Decorator | Sequence[_Decorator] | None = None,
     outer: _Decorator | Sequence[_Decorator] | None = None,
     inner: _Decorator | Sequence[_Decorator] | None = None,
+    shadow: bool = False,
 ) -> Policy:
     """Build a reusable `Policy` from decorators placed in named roles.
 
@@ -234,6 +299,15 @@ def policy(
         guard: Per-attempt state protection.
         outer: Unclassified decorators placed outside every role.
         inner: Unclassified decorators placed inside every role.
+        shadow: Audit-only rollout. Every `CircuitBreaker`, `RateLimiter`, `Bulkhead` and
+            `Budget` in the policy runs in shadow mode (it emits its ``would_*`` events
+            and lets the call through). Guard *instances* are cloned at decoration time
+            (sharing their counters), so the original you passed keeps enforcing
+            wherever else you use it. Decorators built by `circuit_breaker`,
+            `limit_concurrency` or `rate_limit` own their guard and are switched after
+            applying (``rate_limit(per_instance=True)`` is not supported). Any other
+            decorator in the ``limiter``/``bulkhead``/``breaker`` roles raises `TypeError`
+            when applied, since it could not be made audit-only.
 
     Returns:
         An immutable `Policy`, usable as a decorator.
@@ -274,4 +348,5 @@ def policy(
         outer=_as_tuple("outer", outer),
         inner=_as_tuple("inner", inner),
         roles={role: _as_tuple(role, value) for role, value in given.items()},
+        shadow=shadow,
     )
