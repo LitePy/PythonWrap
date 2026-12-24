@@ -14,7 +14,7 @@ import os
 import reprlib
 import sys
 import traceback
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from types import FrameType, MappingProxyType, TracebackType
@@ -36,6 +36,8 @@ __all__ = [
     "log_args",
     "log_context",
     "log_return",
+    "loguru_patcher",
+    "structlog_processor",
     "trace",
     "unbind",
 ]
@@ -821,3 +823,63 @@ class ContextFilter(logging.Filter):
                 if key not in ("message", "asctime") and not hasattr(record, key):
                     setattr(record, key, value)
         return True
+
+
+def _run_id() -> str | None:
+    """Active genai run id; never imports ``python_wrap.genai`` itself."""
+    genai = sys.modules.get("python_wrap.genai")
+    if genai is None:
+        return None
+    try:
+        found = genai.current_context().run_id
+    except Exception:
+        return None
+    return None if found is None else str(found)
+
+
+def _enrich(target: MutableMapping[str, Any], redact: bool, include_run_id: bool) -> None:
+    fields = current_log_context()
+    run_id = _run_id() if include_run_id else None
+    if run_id is not None:
+        fields.setdefault("run_id", run_id)
+    for key, value in fields.items():
+        target.setdefault(key, value)
+    if redact:
+        for key in [k for k in target if _is_sensitive(k, DEFAULT_REDACT)]:
+            target[key] = _MASK
+
+
+def structlog_processor(
+    *, redact: bool = True, include_run_id: bool = True
+) -> Callable[[Any, str, MutableMapping[str, Any]], MutableMapping[str, Any]]:
+    """A ``structlog`` processor that adds `log_context` fields (and the genai ``run_id``).
+
+    Keys already on the event dict win. With ``redact`` sensitive top-level keys are masked.
+    structlog is not imported.
+
+    Example:
+        >>> structlog.configure(processors=[structlog_processor(), ...])  # doctest: +SKIP
+    """
+
+    def processor(
+        logger: Any, method_name: str, event_dict: MutableMapping[str, Any]
+    ) -> MutableMapping[str, Any]:
+        _enrich(event_dict, redact, include_run_id)
+        return event_dict
+
+    return processor
+
+
+def loguru_patcher(
+    *, redact: bool = True, include_run_id: bool = True
+) -> Callable[[MutableMapping[str, Any]], None]:
+    """A ``loguru`` patcher filling ``record["extra"]`` like `structlog_processor`.
+
+    Example:
+        >>> logger.configure(patcher=loguru_patcher())  # doctest: +SKIP
+    """
+
+    def patcher(record: MutableMapping[str, Any]) -> None:
+        _enrich(record.setdefault("extra", {}), redact, include_run_id)
+
+    return patcher

@@ -34,7 +34,16 @@ from typing import Any
 
 from python_wrap.policy import ROLES, Policy
 
-__all__ = ["Finding", "Layer", "Report", "doctor", "explain", "main", "reports_to_sarif"]
+__all__ = [
+    "Finding",
+    "Layer",
+    "Report",
+    "doctor",
+    "explain",
+    "init_policies_toml",
+    "main",
+    "reports_to_sarif",
+]
 
 _LAYER_ATTR = "__python_wrap_layer__"
 
@@ -761,6 +770,63 @@ def doctor(
     )
 
 
+_POLICY_SNIPPETS: dict[str, str] = {
+    "web": """\
+[tool.python-wrap.policies.upstream]
+timeout = 5.0
+
+[tool.python-wrap.policies.upstream.retry]
+max_attempts = 3
+delay = 0.2
+
+[tool.python-wrap.policies.upstream.breaker]
+failure_threshold = 5
+recovery_timeout = 30.0
+""",
+    "celery": """\
+[tool.python-wrap.policies.task]
+timeout = 60.0
+
+[tool.python-wrap.policies.task.retry]
+max_attempts = 5
+delay = 1.0
+
+[tool.python-wrap.policies.task.bulkhead]
+max_concurrent = 8
+""",
+    "llm": """\
+[tool.python-wrap.policies.llm]
+timeout = 60.0
+
+[tool.python-wrap.policies.llm.retry]
+max_attempts = 4
+delay = 1.0
+
+[tool.python-wrap.policies.llm.limiter]
+calls = 50
+period = 60.0
+""",
+}
+_PROFILE_ALIASES = {"fastapi": "web"}
+
+
+def init_policies_toml(profile: str = "web") -> str:
+    """A starter ``[tool.python-wrap.policies]`` snippet for ``pyproject.toml``.
+
+    Args:
+        profile: ``"web"`` (alias ``"fastapi"``), ``"celery"``, ``"llm"`` or ``"all"``.
+
+    Raises:
+        ValueError: For an unknown profile.
+    """
+    name = _PROFILE_ALIASES.get(profile, profile)
+    if name == "all":
+        return "\n".join(_POLICY_SNIPPETS.values())
+    if name not in _POLICY_SNIPPETS:
+        raise ValueError(f"unknown profile {profile!r}; use web, fastapi, celery, llm or all")
+    return _POLICY_SNIPPETS[name]
+
+
 def _resolve(spec: str) -> Any:
     module_name, _, attr = spec.partition(":")
     if not attr:
@@ -777,7 +843,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         prog="python -m python_wrap doctor",
         description="Explain python-wrap resilience stacks and flag risky combinations.",
     )
-    parser.add_argument("targets", nargs="+", help="module:attribute of a policy or function")
+    parser.add_argument("targets", nargs="*", help="module:attribute of a policy or function")
     parser.add_argument(
         "--non-idempotent",
         action="store_true",
@@ -795,7 +861,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         default="text",
         help="output format: text (default), json, or sarif (SARIF 2.1.0)",
     )
+    parser.add_argument(
+        "--init",
+        nargs="?",
+        const="web",
+        metavar="PROFILE",
+        help="print a starter [tool.python-wrap.policies] snippet (web, fastapi, celery, llm, "
+        "all) and exit",
+    )
     args = parser.parse_args(argv)
+    if args.init is not None:
+        try:
+            print(init_policies_toml(args.init), end="")
+        except ValueError as exc:
+            parser.error(str(exc))
+        return 0
+    if not args.targets:
+        parser.error("the following arguments are required: targets")
     if "" not in sys.path:
         sys.path.insert(0, "")
     status = 0

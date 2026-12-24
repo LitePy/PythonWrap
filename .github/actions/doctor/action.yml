@@ -1,0 +1,54 @@
+name: python-wrap doctor
+description: Lint python-wrap resilience stacks and upload the findings as SARIF.
+inputs:
+  targets:
+    description: Space-separated module:attribute targets to check.
+    required: true
+  format:
+    description: Output format (text, json or sarif).
+    default: sarif
+  multiprocess:
+    description: Targets run in several worker processes.
+    default: "false"
+  python-version:
+    description: Python version to run with.
+    default: "3.12"
+  sarif-file:
+    description: Where to write the SARIF report.
+    default: python-wrap-doctor.sarif
+  upload-sarif:
+    description: Upload the SARIF report to code scanning.
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+    - name: Run doctor
+      id: doctor
+      shell: bash
+      env:
+        TARGETS: ${{ inputs.targets }}
+        FORMAT: ${{ inputs.format }}
+        MULTIPROCESS: ${{ inputs.multiprocess }}
+        SARIF_FILE: ${{ inputs.sarif-file }}
+      run: |
+        args=(--format "$FORMAT")
+        if [ "$MULTIPROCESS" = "true" ]; then args+=(--multiprocess); fi
+        status=0
+        if [ "$FORMAT" = "sarif" ]; then
+          python -m python_wrap doctor "${args[@]}" $TARGETS > "$SARIF_FILE" || status=$?
+        else
+          python -m python_wrap doctor "${args[@]}" $TARGETS || status=$?
+        fi
+        echo "status=$status" >> "$GITHUB_OUTPUT"
+    - name: Upload SARIF
+      if: ${{ always() && inputs.format == 'sarif' && inputs.upload-sarif == 'true' }}
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.sarif-file }}
+    - name: Fail if doctor found problems
+      if: ${{ always() && steps.doctor.outputs.status != '0' }}
+      shell: bash
+      run: exit 1
