@@ -26,6 +26,7 @@ from typing import Any, Protocol, cast, overload, runtime_checkable
 
 from python_wrap import _core, _fork
 from python_wrap._runtime import seconds
+from python_wrap.deadletter import DeadLetterStore, capture
 
 __all__ = [
     "AsyncBuffered",
@@ -321,6 +322,7 @@ class Buffered:
         on_error: str = "continue",
         logger: Any = None,
         journal: BufferJournal | None = None,
+        dead_letter: DeadLetterStore | None = None,
     ) -> None:
         _validate(max_size, max_queue, on_full, on_error)
         _validate_journal(journal)
@@ -330,6 +332,7 @@ class Buffered:
         self.on_full, self.on_error = on_full, on_error
         self.log = _core.get_logger(logger)
         self.journal = journal
+        self.dead_letter = dead_letter
         self._replayed = journal is None
         self._condition = threading.Condition(_fork.ForkSafeRLock())  # type: ignore[arg-type]
         self._bindings_lock = _fork.ForkSafeLock()
@@ -349,6 +352,7 @@ class Buffered:
             "on_error": on_error,
             "logger": logger,
             "journal": journal,
+            "dead_letter": dead_letter,
         }
         functools.update_wrapper(self, func, updated=())
         _fork.register(self)
@@ -486,6 +490,7 @@ class Buffered:
             except BaseException as exc:
                 failed = True
                 _log_failure(self.log, "buffered: batch write failed")
+                _dead_letter(self.dead_letter, self.func, batch, exc)
                 if not isinstance(exc, Exception):
                     with self._condition:
                         self._closing = True
@@ -620,6 +625,7 @@ class AsyncBuffered:
         on_error: str = "continue",
         logger: Any = None,
         journal: BufferJournal | None = None,
+        dead_letter: DeadLetterStore | None = None,
     ) -> None:
         _validate(max_size, max_queue, on_full, on_error)
         _validate_journal(journal)
@@ -629,6 +635,7 @@ class AsyncBuffered:
         self.on_full, self.on_error = on_full, on_error
         self.log = _core.get_logger(logger)
         self.journal = journal
+        self.dead_letter = dead_letter
         self._replayed = journal is None
         self._bindings_lock = _fork.ForkSafeLock()
         self._queue: deque[Any] = deque()
@@ -647,6 +654,7 @@ class AsyncBuffered:
             "on_error": on_error,
             "logger": logger,
             "journal": journal,
+            "dead_letter": dead_letter,
         }
         functools.update_wrapper(self, func, updated=())
         _fork.register(self)
@@ -764,10 +772,14 @@ class AsyncBuffered:
                 try:
                     await self.func([item for _, item in active])
                     _ack(self.journal, active, self.log)
-                except Exception:
+                except Exception as exc:
                     self._failed += 1
                     self._failed_records += len(active)
                     _log_failure(self.log, "buffered: async batch write failed")
+                    if self.dead_letter is not None:
+                        await asyncio.to_thread(
+                            _dead_letter, self.dead_letter, self.func, active, exc
+                        )
                     if self.on_error == "disable":
                         self._enabled = False
                         self._drop_queue()
@@ -861,6 +873,18 @@ def _ack(
         _log_failure(log, "buffered: journal ack failed; records may be written again")
 
 
+def _dead_letter(
+    store: DeadLetterStore | None,
+    func: Any,
+    entries: Sequence[tuple[Hashable | None, Any]],
+    exc: BaseException,
+) -> None:
+    """Record each item of a failed batch; `capture` logs (never raises) store errors."""
+    name = str(getattr(func, "__qualname__", None) or getattr(func, "__name__", "buffered"))
+    for _, item in entries:
+        capture(store, name, item, exc)
+
+
 def _validate_journal(journal: Any) -> None:
     if journal is not None and not isinstance(journal, BufferJournal):
         raise TypeError("journal must implement BufferJournal: append, ack and pending")
@@ -928,12 +952,15 @@ def buffered(
     on_error: str = "continue",
     logger: Any = None,
     journal: BufferJournal | None = None,
+    dead_letter: DeadLetterStore | None = None,
 ) -> _BufferedDecorator:
     """Decorate a batch handler with a lazy sync or async background buffer.
 
     ``journal`` (a `SQLiteJournal`, `RedisStreamJournal` or any `BufferJournal`) makes
     accepted records durable with at-least-once replay after a restart; without it,
-    records live only in memory.
+    records live only in memory. ``dead_letter`` (a `DeadLetterStore`) records every item of
+    a batch that failed, keyed by the handler's name, so it can be inspected and replayed
+    (a store error is logged and never masks the write failure).
     """
     options: dict[str, Any] = {
         "max_size": max_size,
@@ -944,6 +971,7 @@ def buffered(
         "on_error": on_error,
         "logger": logger,
         "journal": journal,
+        "dead_letter": dead_letter,
     }
 
     def decorate(func: Callable[..., Any]) -> Any:

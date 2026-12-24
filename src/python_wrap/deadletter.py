@@ -11,9 +11,13 @@ Exception messages are never stored, only the exception's type name.
 
 from __future__ import annotations
 
+import argparse
 import contextlib
+import importlib
 import json
+import os
 import sqlite3
+import sys
 import time
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass
@@ -21,7 +25,7 @@ from typing import Any, NoReturn
 
 from python_wrap import _core, _fork
 
-__all__ = ["DeadLetter", "DeadLetterStore", "ReplayResult"]
+__all__ = ["DeadLetter", "DeadLetterStore", "ReplayResult", "dlq_cli"]
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS dead_letters (
@@ -226,6 +230,34 @@ class DeadLetterStore:
         with self._connect() as db:
             return db.execute("DELETE FROM dead_letters WHERE id = ?", (entry_id,)).rowcount > 0
 
+    def get(self, entry_id: int) -> DeadLetter | None:
+        """One entry by id, or ``None``."""
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT id, source, payload, error, attempts, created, replays "
+                "FROM dead_letters WHERE id = ?",
+                (entry_id,),
+            ).fetchone()
+        return None if row is None else self._row(row)
+
+    def purge(self, source: str | None = None, *, before: float | None = None) -> int:
+        """Delete entries from ``source`` and/or created before unix time ``before``.
+
+        Returns:
+            How many entries were deleted (every entry when no filter is given).
+        """
+        clauses: list[str] = []
+        args: list[Any] = []
+        if source is not None:
+            clauses.append("source = ?")
+            args.append(source)
+        if before is not None:
+            clauses.append("created < ?")
+            args.append(before)
+        query = "DELETE FROM dead_letters" + (" WHERE " + " AND ".join(clauses) if clauses else "")
+        with self._connect() as db:
+            return db.execute(query, args).rowcount
+
     def clear(self) -> None:
         """Delete every entry."""
         with self._connect() as db:
@@ -310,3 +342,128 @@ def capture(
         store.add(source, item, exc, attempts)
     except Exception:
         _core.get_logger(None).exception("dead letter store failed; entry for %s lost", source)
+
+
+def _summary(item: Any, replayable: bool, width: int = 60) -> str:
+    text = json.dumps(item) if replayable else "<not stored>"
+    return text if len(text) <= width else text[: width - 3] + "..."
+
+
+def _as_dict(entry: DeadLetter) -> dict[str, Any]:
+    return {
+        "id": entry.id,
+        "name": entry.source,
+        "created_at": entry.created,
+        "error_type": entry.error,
+        "replayable": entry.replayable,
+        "replays": entry.replays,
+        "payload": entry.item,
+        "attempts": list(entry.attempts),
+    }
+
+
+def _iso(ts: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+
+
+def _load_handler(spec: str) -> Callable[[Any], Any]:
+    module, sep, attr = spec.partition(":")
+    if not sep or not module or not attr:
+        raise ValueError(f"handler must look like module:callable, got {spec!r}")
+    target: Any = importlib.import_module(module)
+    for part in attr.split("."):
+        target = getattr(target, part)
+    if not callable(target):
+        raise ValueError(f"{spec!r} is not callable")
+    return target  # type: ignore[no-any-return]
+
+
+def dlq_cli(argv: Sequence[str] | None = None) -> int:
+    """``python -m python_wrap dlq {list,inspect,replay,purge} DB ...``; returns the exit status.
+
+    ``replay`` imports and runs ``module:callable`` from the current environment, so only
+    point it at code you trust.
+    """
+    parser = argparse.ArgumentParser(prog="python -m python_wrap dlq")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    def add(name: str, *, flags: Sequence[str]) -> argparse.ArgumentParser:
+        p = sub.add_parser(name)
+        p.add_argument("db_path")
+        if name == "inspect":
+            p.add_argument("entry_id", type=int)
+        if name == "replay":
+            p.add_argument("handler")
+        if "name" in flags:
+            p.add_argument("--name", default=None, help="only entries from this source")
+        if "limit" in flags:
+            p.add_argument("--limit", type=int, default=None)
+        if "json" in flags:
+            p.add_argument("--json", action="store_true")
+        if "days" in flags:
+            p.add_argument("--before-days", type=float, default=None)
+        return p
+
+    add("list", flags=("name", "limit", "json"))
+    add("inspect", flags=("json",))
+    add("replay", flags=("name", "limit", "json"))
+    add("purge", flags=("name", "days"))
+    args = parser.parse_args(argv)
+    if not os.path.isfile(args.db_path):
+        print(f"error: no such database: {args.db_path}", file=sys.stderr)
+        return 2
+    store = DeadLetterStore(args.db_path)
+
+    if args.cmd == "list":
+        entries = store.entries(args.name, limit=args.limit)
+        if args.json:
+            print(json.dumps([_as_dict(e) for e in entries]))
+        for e in entries if not args.json else ():
+            print(
+                f"{e.id}\t{e.source}\t{_iso(e.created)}\t{e.error}\t"
+                f"{_summary(e.item, e.replayable)}"
+            )
+        return 0
+    if args.cmd == "inspect":
+        entry = store.get(args.entry_id)
+        if entry is None:
+            print(f"error: no entry {args.entry_id}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(_as_dict(entry), indent=2))
+            return 0
+        print(f"id: {entry.id}\nname: {entry.source}\ncreated_at: {_iso(entry.created)}")
+        print(f"error_type: {entry.error}\nreplays: {entry.replays}")
+        print(
+            "payload: " + (json.dumps(entry.item, indent=2) if entry.replayable else "<not stored>")
+        )
+        print(f"attempts: {len(entry.attempts)}")
+        for a in entry.attempts:
+            print("  " + json.dumps(a))
+        return 0
+    if args.cmd == "replay":
+        try:
+            handler = _load_handler(args.handler)
+        except (ImportError, AttributeError, ValueError) as exc:
+            print(f"error: cannot load handler: {exc}", file=sys.stderr)
+            return 2
+        result = store.replay(handler, source=args.name, limit=args.limit)
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "succeeded": result.succeeded,
+                        "failed": result.failed,
+                        "skipped": result.skipped,
+                    }
+                )
+            )
+        else:
+            print(
+                f"replayed: {result.succeeded} succeeded, {result.failed} failed, "
+                f"{result.skipped} skipped"
+            )
+        return 1 if result.failed else 0
+    before = None if args.before_days is None else time.time() - args.before_days * 86400
+    print(f"removed {store.purge(args.name, before=before)}")
+    return 0

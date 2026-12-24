@@ -10,6 +10,8 @@ Commands:
   (see `python_wrap.introspect`).
 * ``recipe NEED...``: which API solves a plain-language need.
 * ``guide``: how to use python-wrap correctly (for people and coding agents).
+* ``dlq {list,inspect,replay,purge} DB ...``: inspect and replay a dead-letter store
+  (see `python_wrap.deadletter`).
 * ``mcp``: a read-only Model Context Protocol server over stdio (see `python_wrap.mcp`).
 """
 
@@ -18,7 +20,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Sequence
 
-_USAGE = "usage: python -m python_wrap {doctor,migrate,api,recipe,guide,mcp} ..."
+_USAGE = "usage: python -m python_wrap {doctor,migrate,api,recipe,guide,mcp,dlq} ..."
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -49,6 +51,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from python_wrap.mcp import main as mcp
 
         return mcp(rest)
+    if command == "dlq":
+        from python_wrap.deadletter import dlq_cli
+
+        return dlq_cli(rest)
     print(f"unknown command {command!r}\n{_USAGE}", file=sys.stderr)
     return 2
 
