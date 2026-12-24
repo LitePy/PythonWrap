@@ -74,8 +74,12 @@ def shadow_call(
         except Exception as exc:  # a failing comparator is a candidate-side problem
             ok, err = False, exc
         diff = ShadowDiff(name, p, c, err, ok, ps, cs)
-        kind = "matched" if ok else ("error" if err is not None else "mismatch")
-        _core.emit(f"shadow.{kind}", name, matched=ok, error=err, seconds=cs)
+        if ok:
+            _core.emit("shadow.matched", name, matched=True, error=None, seconds=cs)
+        elif err is not None:
+            _core.emit("shadow.error", name, matched=False, error=err, seconds=cs)
+        else:
+            _core.emit("shadow.mismatch", name, matched=False, error=None, seconds=cs)
         if not ok and on_diff is not None:
             try:
                 on_diff(diff)

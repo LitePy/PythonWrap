@@ -182,6 +182,8 @@ if TYPE_CHECKING:
         log_args,
         log_context,
         log_return,
+        loguru_patcher,
+        structlog_processor,
         trace,
         unbind,
     )
@@ -255,6 +257,10 @@ if TYPE_CHECKING:
         retrying,
         suppress,
     )
+    from .shadow import (
+        ShadowDiff,
+        shadow_call,
+    )
     from .shared import (
         AsyncRedisBreakerState,
         RedisBreakerState,
@@ -274,7 +280,9 @@ if TYPE_CHECKING:
         RedisStore,
     )
     from .streaming import (
+        apaginate,
         iter_timeout,
+        paginate,
         retry_iter,
     )
     from .switches import (
@@ -446,6 +454,8 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "log_args": ("logs", "log_args"),
     "log_context": ("logs", "log_context"),
     "log_return": ("logs", "log_return"),
+    "loguru_patcher": ("logs", "loguru_patcher"),
+    "structlog_processor": ("logs", "structlog_processor"),
     "trace": ("logs", "trace"),
     "unbind": ("logs", "unbind"),
     # mcp_guard
@@ -508,6 +518,9 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "retry_stats": ("retry", "retry_stats"),
     "retrying": ("retry", "retrying"),
     "suppress": ("retry", "suppress"),
+    # shadow
+    "ShadowDiff": ("shadow", "ShadowDiff"),
+    "shadow_call": ("shadow", "shadow_call"),
     # shared
     "AsyncRedisBreakerState": ("shared", "AsyncRedisBreakerState"),
     "RedisBreakerState": ("shared", "RedisBreakerState"),
@@ -523,7 +536,9 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     # stores
     "RedisStore": ("stores", "RedisStore"),
     # streaming
+    "apaginate": ("streaming", "apaginate"),
     "iter_timeout": ("streaming", "iter_timeout"),
+    "paginate": ("streaming", "paginate"),
     "retry_iter": ("streaming", "retry_iter"),
     # switches
     "EnvSource": ("switches", "EnvSource"),
@@ -630,6 +645,7 @@ __all__ = [
     "SQLiteBreakerState",
     "SettledItem",
     "SettledResult",
+    "ShadowDiff",
     "ShutdownError",
     "ShutdownManager",
     "ShutdownReport",
@@ -647,6 +663,7 @@ __all__ = [
     "ainvalidate_tags",
     "amap_iter",
     "amemoize",
+    "apaginate",
     "aprocess_batches",
     "attempt_history",
     "audit",
@@ -695,6 +712,7 @@ __all__ = [
     "log_args",
     "log_context",
     "log_return",
+    "loguru_patcher",
     "map_async",
     "mcp_guard",
     "measure_memory",
@@ -704,6 +722,7 @@ __all__ = [
     "mysql_transient",
     "no_debug",
     "once",
+    "paginate",
     "per_key",
     "periodic",
     "policies",
@@ -726,12 +745,14 @@ __all__ = [
     "revert_on_failure",
     "run_in_thread",
     "run_sync",
+    "shadow_call",
     "shared_rate_limit",
     "shutdown",
     "single_instance",
     "singleflight",
     "sqlserver_transient",
     "sqlstate",
+    "structlog_processor",
     "subscribe",
     "suppress",
     "switch",

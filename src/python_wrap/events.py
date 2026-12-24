@@ -91,6 +91,31 @@ EVENT_NAMES: Mapping[str, str] = MappingProxyType(
             "Shadow mode: the bulkhead was full and would have refused this call, but it ran. "
             "Fields: active (int), waiting (int)."
         ),
+        "budget.would_exceed": (
+            "Shadow mode: an LLM Budget limit would have been exceeded, but the call ran. "
+            "Fields: scope (str), tokens (int), usd (float), limit_tokens (int or None), "
+            "limit_usd (float or None)."
+        ),
+        "budget.soft_limit": (
+            "An LLM Budget crossed its soft_ratio threshold in a scope. "
+            "Fields: scope (str), tokens (int), usd (float), ratio (float)."
+        ),
+        "shadow.matched": (
+            "A shadow_call candidate matched the primary result. "
+            "Fields: primary_seconds (float), candidate_seconds (float)."
+        ),
+        "shadow.mismatch": (
+            "A shadow_call candidate returned a different result than primary. "
+            "Fields: primary_seconds (float), candidate_seconds (float)."
+        ),
+        "shadow.error": (
+            "A shadow_call candidate raised or timed out. "
+            "Fields: matched (bool), error (BaseException), seconds (float)."
+        ),
+        "mcp.tape_failed": (
+            "Recording an MCP tool call to an AuditTape raised; the tool call itself was "
+            "unaffected. function is the tool label. No fields."
+        ),
         "periodic.run": (
             "A background run of a periodic function finished. function is its name. "
             "Fields: run (int, 1-based), seconds (float, how long it took)."
