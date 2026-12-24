@@ -129,6 +129,7 @@ Install with `pip install python-wrap` (Python 3.10+, no runtime dependencies). 
 - [Configuration](https://pythonwrap.readthedocs.io/api/config/): Project-wide defaults for python-wrap decorators.
 - [Developer tools](https://pythonwrap.readthedocs.io/api/devtools/): Developer tools: deprecation warnings, mock data and decorator composition.
 - [Switches](https://pythonwrap.readthedocs.io/api/switches/): Dynamic kill switches, with explicit sources and bounded local read caching.
+- [Shadow traffic](https://pythonwrap.readthedocs.io/api/shadow/): Shadow traffic: run a candidate beside the primary and report differences.
 - [Testing helpers](https://pythonwrap.readthedocs.io/api/testing/): Helpers for testing code that uses python-wrap (and code that waits or retries).
 - [Chaos](https://pythonwrap.readthedocs.io/api/chaos/): Fault injection for resilience code: latency, errors and canned results on demand.
 - [LLM testing](https://pythonwrap.readthedocs.io/api/llm_testing/): Test doubles for LLM-calling code: a scripted fake provider and LLM-shaped faults.
@@ -213,11 +214,13 @@ Install with `pip install python-wrap` (Python 3.10+, no runtime dependencies). 
 - [Django](https://pythonwrap.readthedocs.io/api/django/): Sync/async Django middleware for request context and cooperative deadlines.
 - [Celery](https://pythonwrap.readthedocs.io/api/celery/): Celery integration: task context, Celery-aware retry countdowns and shared breakers.
 - [Web helpers](https://pythonwrap.readthedocs.io/api/web/): Server-side web helpers: Idempotency-Key middleware and rate-limit responses.
+- [gRPC](https://pythonwrap.readthedocs.io/api/grpc/): gRPC integration: status classification plus duck-typed client and server interceptors.
 
 ## Optional
 
 - [Performance](https://pythonwrap.readthedocs.io/project/performance/): What does a decorator cost on every call?
 - [Limitations](https://pythonwrap.readthedocs.io/project/limitations/): python-wrap tries to do the obvious thing, and where it cannot, to say so.
+- [Comparison](https://pythonwrap.readthedocs.io/project/comparison/): python-wrap is a broad, zero-dependency toolkit.
 - [Migrating to 0.2](https://pythonwrap.readthedocs.io/project/migration/): with `on_backend_error="allow"` on Redis cache stores and shared token windows.
 - [Migrating to 0.3](https://pythonwrap.readthedocs.io/project/migration-0.3/): 0.3 keeps the existing decorator toolkit and adds production integration helpers.
 - [API stability](https://pythonwrap.readthedocs.io/project/stability/): python-wrap is below 1.0, but it is no longer "anything may change".

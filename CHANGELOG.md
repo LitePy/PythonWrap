@@ -14,6 +14,17 @@ Breaking changes are listed under **Breaking changes**, each with its migration.
 
 - **Dead letters:** `python_wrap.deadletter.DeadLetterStore` (SQLite, in memory or a file) keeps work that failed for good, with the exception type and retry timeline, and `replay`/`areplay` re-run it. `retry(dead_letter=...)` saves a call when it gives up; `process_batches` and `aprocess_batches` take `dead_letter=` and `name=`. New event `dead_letter.added`. See `examples/dead_letters.py`.
 - **Shadow mode** (`shadow=True`) on `CircuitBreaker`, `RateLimiter` and `Bulkhead`: a call the guard would reject runs anyway and emits `circuit.would_reject`, `rate_limit.would_reject` or `bulkhead.would_reject` (with matching Prometheus/OpenTelemetry counters), so thresholds can be tuned on live traffic before enforcing them. See `examples/shadow_rollout.py`.
+- **Shadow mode** also on `Budget` and `policy(shadow=True)` (every supported guard in the policy audits instead of enforcing), and `python_wrap.shadow.shadow_call` / `ShadowDiff` run a candidate beside the primary on a sampled fraction of calls and report differences without ever affecting the primary result.
+- **Dead letters CLI:** `python -m python_wrap dlq {list,inspect,replay,purge} DB` inspects and replays a dead-letter store.
+- **Priority shedding:** `Bulkhead` admits by priority (`permit`, `acquire(priority=...)`, `low_priority_share`), and `ResilienceMiddleware` / `WsgiResilienceMiddleware` take a `priority=` hook mapping a request to `low`, `normal` or `critical`.
+- **Live policy reload:** `PolicyRegistry.watch_redis()` and `watch_sql()` pick up shared policy changes without a restart.
+- **Health probes:** `HealthRegistry.liveness()` and `readiness()`.
+- **gRPC:** `python_wrap.grpc` adds sync and `grpc.aio` client and server interceptors (retry, deadline, breaker, bulkhead) plus `grpc_transient` and `grpc_status_code`, without importing `grpc`. Provisional.
+- **Pagination:** `paginate` and `apaginate` in `python_wrap.streaming` walk cursor-paged APIs with per-page and total timeouts, a page cap and cycle detection.
+- **Logging:** `structlog_processor` and `loguru_patcher` add `log_context` fields (and the run id) to structlog and loguru records.
+- **Bedrock:** `python_wrap.adapters.guard_bedrock` guards a `bedrock-runtime` client (`converse`, `converse_stream`) with one retry loop, budget, token limit and safe streams.
+- **Doctor:** `python -m python_wrap doctor --init [PROFILE]` prints a starter `[tool.python-wrap.policies]` snippet, and `.github/actions/doctor/action.yml` is a composite GitHub Action that runs doctor and uploads SARIF.
+- **Docs:** new API pages for `grpc` and `shadow`, a comparison page with tenacity, stamina, pybreaker and pyresilience, and a documented `asyncio`/`anyio`/`trio` scope (`trio` is not supported).
 
 ## [0.6.0] - 2026-12-17
 

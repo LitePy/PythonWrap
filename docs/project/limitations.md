@@ -120,3 +120,13 @@ own). A journal is not a broker: one journal serves one live writer.
 - **`enforce_types`** accepts, rather than rejects, annotations it cannot check (non-runtime-checkable protocols, unresolved forward references, `ClassVar`, `Self`). **Addressed with an opt-in:** `strict=True` raises `UnsupportedAnnotationError` for them. `TypedDict` is now checked by default (a [behaviour change](migration-0.3.md#stricter-enforce_types)). It adds per-call cost proportional to container size. See [Validation](../features/correctness/validation.md#supported-annotations).
 - **`retry`** with `max_attempts=None` retries forever. Pair it with `max_delay` and an `on=` that names only transient errors.
 - **Signal timers are process-wide.** `timeout` restores the previous `SIGALRM` handler and any armed timer afterwards, but other code that installs its own `SIGALRM` handler concurrently can conflict. `timeout` emits `SignalTimerConflictWarning` when it finds one and `doctor` reports PW010; see [SIGALRM conflicts](../features/resilience/timeout.md#sigalrm-conflicts).
+
+## `asyncio`, `anyio` and `trio`
+
+The async primitives (`timeout`, `Bulkhead`, `hedge`, `gather_limit`, `periodic`, `race`, the async retry loop and the rest) are built on **`asyncio`**. That covers:
+
+- plain `asyncio` programs;
+- **`anyio` running on its `asyncio` backend**, which is what FastAPI and Starlette use;
+- FastAPI, Starlette and any other ASGI server running on an `asyncio` loop.
+
+**`trio` is not supported.** The decorators call `asyncio` APIs (`asyncio.wait_for`, `asyncio.create_task`, `asyncio.Lock`) directly, so under a `trio` run they fail with a "no running event loop" `RuntimeError`, and `anyio` on its `trio` backend inherits that. Cancellation handling also assumes `asyncio.CancelledError`. Sync decorators, which do not touch an event loop, work wherever you run them. If you need `trio`, wrap calls in its own primitives (`trio.fail_after`) and use python-wrap only for the sync layers.

@@ -31,7 +31,7 @@ For explanations and examples, start from the matching [feature page](../feature
 | [concurrency](concurrency.md) | `timeout`, `Timeout`, `rate_limit`, `RateLimiter`, `Limit`, `limiter_of`, `throttle`, `debounce`, `singleflight`, `run_in_thread` |
 | [aio](aio.md) | `gather_limit`, `gather_settled`, `SettledItem`, `SettledResult`, `map_async`, `amap_iter`, `race`, `RaceFailed`, `run_sync` |
 | [deadletter](deadletter.md) | `DeadLetterStore`, `DeadLetter`, `ReplayResult` |
-| [streaming](streaming.md) | `iter_timeout`, `retry_iter` |
+| [streaming](streaming.md) | `iter_timeout`, `retry_iter`, `paginate`, `apaginate` |
 | [bulkhead](bulkhead.md) | `Bulkhead`, `limit_concurrency`, `Limited` |
 | [periodic](periodic.md) | `periodic`, `Periodic`, `AsyncPeriodic` |
 
@@ -39,7 +39,7 @@ For explanations and examples, start from the matching [feature page](../feature
 
 | Module | Contents |
 | --- | --- |
-| [logs](logs.md) | `log_args`, `log_return`, `trace`, `audit`, `AuditRecord`, `log_context`, `current_log_context`, `ContextFilter`, `bind`, `unbind`, `DEFAULT_REDACT` |
+| [logs](logs.md) | `structlog_processor`, `loguru_patcher`, `log_args`, `log_return`, `trace`, `audit`, `AuditRecord`, `log_context`, `current_log_context`, `ContextFilter`, `bind`, `unbind`, `DEFAULT_REDACT` |
 | [timing](timing.md) | `timing`, `benchmark`, `benchmark_async`, `measure_memory`, `profile`, `TimingRecord`, `BenchmarkResult`, `MemoryRecord` |
 | [metrics](metrics.md) | `count_calls`, `CallStats`, `Counted` |
 | [events](events.md) | `subscribe`, `listening`, `filter_events`, `Event`, `EVENT_NAMES` |
@@ -77,12 +77,15 @@ For explanations and examples, start from the matching [feature page](../feature
 | [processing](processing.md) | `process_batches`, `aprocess_batches`, `Outcome`, `BatchResult`, `MemoryCheckpoint`, `RedisCheckpoint` |
 | [switches](switches.md) | `switch`, `EnvSource`, `RedisSource`, `FeatureDisabled` |
 | [observability](observability.md) | `enable`, `Telemetry` |
-| [health](health.md) | `HealthRegistry`, `health` |
+| [health](health.md) | `HealthRegistry` (`liveness()`, `readiness()`), `health` |
 | [slow](slow.md) | `timed` |
 | [flask](flask.md) | `init_app` |
 | [fastapi](fastapi.md) | `install`, `ContextMiddleware` |
 | [django](django.md) | `ContextMiddleware` |
 | [celery](celery.md) | `install`, `TaskContext` |
+| [grpc](grpc.md) | `GrpcClientInterceptor`, `AsyncGrpcClientInterceptor`, `GrpcServerInterceptor`, `AsyncGrpcServerInterceptor`, `grpc_transient`, `grpc_status_code` (imported from `python_wrap.grpc`) |
+| [shadow](shadow.md) | `shadow_call`, `ShadowDiff` (imported from `python_wrap.shadow`) |
+| [adapters](adapters.md) | `guard_openai`, `guard_anthropic`, `guard_google_genai`, `guard_bedrock` (imported from `python_wrap.adapters`) |
 | [web](web.md) | `ResilienceMiddleware`, `WsgiResilienceMiddleware`, `IdempotencyMiddleware`, `WsgiIdempotencyMiddleware`, `problem_response`, `ratelimit_headers`, `too_many_requests` |
 
 Framework helpers and OpenTelemetry `enable` are imported from their submodules.

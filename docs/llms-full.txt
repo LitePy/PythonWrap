@@ -3549,6 +3549,8 @@ Source: https://pythonwrap.readthedocs.io/api/adapters/
 
 ::: python_wrap.adapters._sdk
 
+::: python_wrap.adapters.bedrock
+
 ---
 
 Source: https://pythonwrap.readthedocs.io/features/resilience/policies/
@@ -4341,7 +4343,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   An argument does not match its expected type.
 - `python_wrap.AsyncBatched`
   Type alias: python_wrap.batching.AsyncBatched
-- `python_wrap.AsyncBuffered`: `AsyncBuffered(func: Callable[[list[Any]], Any], *, max_size: int = 200, flush_interval: float = 1, max_queue: int = 10000, on_full: str = 'drop', drain_on_exit: float = 3, on_error: str = 'continue', logger: Any = None, journal: BufferJournal | None = None)`
+- `python_wrap.AsyncBuffered`: `AsyncBuffered(func: Callable[[list[Any]], Any], *, max_size: int = 200, flush_interval: float = 1, max_queue: int = 10000, on_full: str = 'drop', drain_on_exit: float = 3, on_error: str = 'continue', logger: Any = None, journal: BufferJournal | None = None, dead_letter: DeadLetterStore | None = None)`
   Event-loop-local async writer with awaitable submit/flush/close controls.
 - `python_wrap.AsyncCacheStore`
   Type alias: python_wrap.async_cache.AsyncCacheStore
@@ -4377,9 +4379,9 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Statistics from `benchmark` or `benchmark_async`; all times are in seconds.
 - `python_wrap.BufferStats`: `BufferStats(queued: int, written: int, dropped: int, failed_batches: int, failed_records: int, enabled: bool)`
   Pending includes records currently being written; failures are counted separately.
-- `python_wrap.Buffered`: `Buffered(func: Callable[[list[Any]], Any], *, max_size: int = 200, flush_interval: float = 1, max_queue: int = 10000, on_full: str = 'drop', drain_on_exit: float = 3, on_error: str = 'continue', logger: Any = None, journal: BufferJournal | None = None)`
+- `python_wrap.Buffered`: `Buffered(func: Callable[[list[Any]], Any], *, max_size: int = 200, flush_interval: float = 1, max_queue: int = 10000, on_full: str = 'drop', drain_on_exit: float = 3, on_error: str = 'continue', logger: Any = None, journal: BufferJournal | None = None, dead_letter: DeadLetterStore | None = None)`
   A synchronous batch callable with submit/flush/close/disable/stats controls.
-- `python_wrap.Bulkhead`: `Bulkhead(max_concurrent: int, *, max_waiting: int | None = None, timeout: float | None = None, name: str | None = None, backend: Any = None, ttl: float = 60, slot_idle: float = 0, on_backend_error: str | None = None, retry_backend_after: float = 1.0, shadow: bool = False)`
+- `python_wrap.Bulkhead`: `Bulkhead(max_concurrent: int, *, max_waiting: int | None = None, timeout: float | None = None, name: str | None = None, backend: Any = None, ttl: float = 60, slot_idle: float = 0, on_backend_error: str | None = None, retry_backend_after: float = 1.0, shadow: bool = False, low_priority_share: float = 0.7, normal_priority_share: float = 1.0)`
   Allow at most `max_concurrent` calls at once; reject when too many are waiting.
 - `python_wrap.BulkheadFull`: `BulkheadFull(message: str, *, name: str | None, max_concurrent: int)`
   A bulkhead is at capacity: its wait queue is full, or waiting for a slot timed out.
@@ -4453,7 +4455,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   A function that runs in a background daemon thread; see `periodic`.
 - `python_wrap.PgAdvisoryLock`: `PgAdvisoryLock(engine: Any)`
   SQLAlchemy PostgreSQL session advisory locks; TTL is session lifetime.
-- `python_wrap.Policy`: `Policy(*, name: str | None, outer: tuple[_Decorator, ...], inner: tuple[_Decorator, ...], roles: Mapping[str, tuple[_Decorator, ...]])`
+- `python_wrap.Policy`: `Policy(*, name: str | None, outer: tuple[_Decorator, ...], inner: tuple[_Decorator, ...], roles: Mapping[str, tuple[_Decorator, ...]], shadow: bool = False)`
   An immutable, named bundle of decorators applied in a fixed, correct order.
 - `python_wrap.PolicyRegistry`: `PolicyRegistry()`
   A registry whose decorator resolves the named policy at each call.
@@ -4501,6 +4503,8 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Outcome of one awaitable: ``value`` on success, ``error`` on failure.
 - `python_wrap.SettledResult`: `SettledResult(items: tuple[SettledItem[T], ...])`
   All outcomes of `gather_settled`, in input order.
+- `python_wrap.ShadowDiff`: `ShadowDiff(function: str, primary_result: Any, candidate_result: Any, candidate_error: BaseException | None, matched: bool, primary_seconds: float, candidate_seconds: float)`
+  Outcome of one shadowed call.
 - `python_wrap.ShutdownError`: `ShutdownError(message: str, *, report: ShutdownReport)`
   `drain(strict=True)` finished with at least one failed or timed-out item.
 - `python_wrap.ShutdownManager`: `ShutdownManager()`
@@ -4535,6 +4539,8 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Apply `fn` to every item, at most `limit` at a time, yielding results as they come.
 - `python_wrap.amemoize`: `amemoize(*, ttl: float | None = None, key: Callable[..., Hashable] | None = None, store: AsyncCacheStore | None = None, cache_none: bool = True, copy_result: bool = False, singleflight: bool = True, stale_ttl: float | datetime.timedelta | None = None, cache_exceptions: type[BaseException] | tuple[type[BaseException], ...] = (), exception_ttl: float | datetime.timedelta | None = None, logger: _core.LoggerLike = None, lock: Any = None, lock_ttl: float = 30, lock_wait: float | None = 5, tags: Callable[..., Any] | None = None, ttl_jitter: float = 0.0) -> Callable[[F], F]`
   Cache the results of an ``async def`` function in an `AsyncCacheStore`.
+- `python_wrap.apaginate`: `apaginate(fetch_page: Callable[[Any], Any], *, next_cursor: Callable[[Any], Any], items: Callable[[Any], Iterable[Any]] | None = None, initial_cursor: Any = None, max_pages: int | None = None, page_timeout: float | None = None, total_timeout: float | None = None, detect_cycles: bool = True) -> AsyncIterator[Any]`
+  Async counterpart of `paginate`; ``fetch_page`` is an async callable.
 - `python_wrap.aprocess_batches`: `aprocess_batches(items: Iterable[Any], handler: Callable[[Any], Any], *, chunk_size: int = 500, classify: Callable[[Exception], str] = <lambda>, checkpoint: Any = None, on_progress: Callable[[int, int], Any] | None = None, dead_letter: DeadLetterStore | None = None, name: str = 'process_batches') -> BatchResult[Any, Any]`
   Await per-item processing with the same checkpoint and outcome semantics.
 - `python_wrap.attempt_history`: `attempt_history(exc: BaseException) -> tuple[AttemptRecord, ...]`
@@ -4549,7 +4555,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Like `benchmark`, for ``async def`` functions (each run is awaited).
 - `python_wrap.bind`: `bind(**fields: Any) -> contextvars.Token[Mapping[str, Any]]`
   Merge context fields and return a token for `unbind` in request/task hooks.
-- `python_wrap.buffered`: `buffered(*, max_size: int = 200, flush_interval: float = 1, max_queue: int = 10000, on_full: str = 'drop', drain_on_exit: float = 3, on_error: str = 'continue', logger: Any = None, journal: BufferJournal | None = None) -> _BufferedDecorator`
+- `python_wrap.buffered`: `buffered(*, max_size: int = 200, flush_interval: float = 1, max_queue: int = 10000, on_full: str = 'drop', drain_on_exit: float = 3, on_error: str = 'continue', logger: Any = None, journal: BufferJournal | None = None, dead_letter: DeadLetterStore | None = None) -> _BufferedDecorator`
   Decorate a batch handler with a lazy sync or async background buffer.
 - `python_wrap.cache`: `cache(duration: datetime.timedelta | float, *, maxsize: int | None = None) -> Callable[[Callable[P, R]], Memoized[P, R]]`
   Cache results for ``duration``; an alias of ``memoize(ttl=duration, maxsize=maxsize)``.
@@ -4631,9 +4637,11 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Bind extra fields to every python-wrap log line made inside a block or call.
 - `python_wrap.log_return`: `log_return(func: Callable[..., Any] | None = None, /, *, logger: LoggerLike = None, level: int = 10, max_length: int = 200) -> Any`
   Log the value a function returns, or the exception type it raises.
+- `python_wrap.loguru_patcher`: `loguru_patcher(*, redact: bool = True, include_run_id: bool = True) -> Callable[[MutableMapping[str, Any]], None]`
+  A ``loguru`` patcher filling ``record["extra"]`` like `structlog_processor`.
 - `python_wrap.map_async`: `map_async(fn: Callable[[T], Awaitable[R]], items: Iterable[T] | AsyncIterable[T], *, limit: int, ordered: bool = True, return_exceptions: bool = False) -> list[Any]`
   Apply `fn` to every item, at most `limit` at a time, and return all the results.
-- `python_wrap.mcp_guard`: `mcp_guard(target: Any, *, timeout: float | str | None = 30.0, retry: int | Callable[[Callable[..., Any]], Callable[..., Any]] | None = None, retry_tools: Iterable[str] | str | Callable[[str], bool] | None = None, breaker: bool | CircuitBreaker | Mapping[str, Any] | None = True, server: str | None = None) -> Any`
+- `python_wrap.mcp_guard`: `mcp_guard(target: Any, *, timeout: float | str | None = 30.0, retry: int | Callable[[Callable[..., Any]], Callable[..., Any]] | None = None, retry_tools: Iterable[str] | str | Callable[[str], bool] | None = None, breaker: bool | CircuitBreaker | Mapping[str, Any] | None = True, server: str | None = None, limiter: RateLimiter | None = None, tool_limiters: Mapping[str, RateLimiter] | None = None, tool_breakers: Mapping[str, CircuitBreaker] | None = None, tape: AuditTape | None = None) -> Any`
   Guard an MCP tool-call path with a timeout, retries and a per-server breaker.
 - `python_wrap.measure_memory`: `measure_memory(func: Callable[..., Any] | None = None, /, *, logger: LoggerLike = None, level: int = 20, callback: Callable[[MemoryRecord], None] | None = None, exclusive: bool = True) -> Any`
   Measure the Python memory a call allocates, using `tracemalloc`.
@@ -4649,13 +4657,15 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Deprecated no-op, kept only so v0.1 code keeps importing.
 - `python_wrap.once`: `once(func: Callable[..., Any] | None = None, /) -> Any`
   Run the function a single time; later calls return the first result.
+- `python_wrap.paginate`: `paginate(fetch_page: Callable[[Any], Any], *, next_cursor: Callable[[Any], Any], items: Callable[[Any], Iterable[Any]] | None = None, initial_cursor: Any = None, max_pages: int | None = None, page_timeout: float | None = None, total_timeout: float | None = None, detect_cycles: bool = True) -> Iterator[Any]`
+  Lazily walk a cursor-paginated API, yielding items (or whole pages if ``items`` is None).
 - `python_wrap.per_key`: `per_key(limiter_factory: Callable[[Hashable], Any], *, key: Callable[..., Hashable], max_keys: int = 10000) -> Callable[[F], F]`
   Apply a separate limiter to each distinct key of the call.
 - `python_wrap.periodic`: `periodic(interval: float, *, jitter: float = 0.0, initial_delay: float = 0.0, max_runs: int | None = None, on_error: OnError = 'log', name: str | None = None, logger: LoggerLike = None, level: int = 40) -> _Decorator`
   Run the decorated function every ``interval`` seconds in the background.
 - `python_wrap.policies`
   Constant: <python_wrap.policies.PolicyRegistry object>
-- `python_wrap.policy`: `policy(*, name: str | None = None, observe: _Decorator | Sequence[_Decorator] | None = None, validate: _Decorator | Sequence[_Decorator] | None = None, fallback: _Decorator | Sequence[_Decorator] | None = None, cache: _Decorator | Sequence[_Decorator] | None = None, limiter: _Decorator | Sequence[_Decorator] | None = None, bulkhead: _Decorator | Sequence[_Decorator] | None = None, breaker: _Decorator | Sequence[_Decorator] | None = None, retry: _Decorator | Sequence[_Decorator] | None = None, timeout: _Decorator | Sequence[_Decorator] | None = None, guard: _Decorator | Sequence[_Decorator] | None = None, outer: _Decorator | Sequence[_Decorator] | None = None, inner: _Decorator | Sequence[_Decorator] | None = None) -> Policy`
+- `python_wrap.policy`: `policy(*, name: str | None = None, observe: _Decorator | Sequence[_Decorator] | None = None, validate: _Decorator | Sequence[_Decorator] | None = None, fallback: _Decorator | Sequence[_Decorator] | None = None, cache: _Decorator | Sequence[_Decorator] | None = None, limiter: _Decorator | Sequence[_Decorator] | None = None, bulkhead: _Decorator | Sequence[_Decorator] | None = None, breaker: _Decorator | Sequence[_Decorator] | None = None, retry: _Decorator | Sequence[_Decorator] | None = None, timeout: _Decorator | Sequence[_Decorator] | None = None, guard: _Decorator | Sequence[_Decorator] | None = None, outer: _Decorator | Sequence[_Decorator] | None = None, inner: _Decorator | Sequence[_Decorator] | None = None, shadow: bool = False) -> Policy`
   Build a reusable `Policy` from decorators placed in named roles.
 - `python_wrap.postgres_transient`: `postgres_transient(value: Any) -> bool`
   A callable predicate supporting short-circuit |, &, and ~ composition.
@@ -4693,6 +4703,8 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Run each call in a new thread and return a `concurrent.futures.Future`.
 - `python_wrap.run_sync`: `run_sync(coro_or_fn: Any, /, *args: Any, **kwargs: Any) -> Any`
   Run async code from synchronous code and return its result.
+- `python_wrap.shadow_call`: `shadow_call(primary: Callable[..., Any], candidate: Callable[..., Any], *, sample: float = 1.0, timeout: float | None = None, compare: Callable[[Any, Any], bool] | None = None, on_diff: Callable[[ShadowDiff], None] | None = None, max_concurrent: int = 16) -> Callable[..., Any]`
+  Wrap ``primary`` so ``sample`` of calls also run ``candidate`` in the background.
 - `python_wrap.shared_rate_limit`: `shared_rate_limit(backend: RedisWindow | AsyncRedisWindow, *, block: bool = False) -> Callable[[F], F]`
   Apply a shared Redis window to sync/async functions, respecting test overrides.
 - `python_wrap.shutdown`
@@ -4705,6 +4717,8 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   A callable predicate supporting short-circuit |, &, and ~ composition.
 - `python_wrap.sqlstate`: `sqlstate(*prefixes: str) -> Predicate`
   Match SQLSTATE prefixes on .sqlstate, .pgcode, or DB-API args[0].
+- `python_wrap.structlog_processor`: `structlog_processor(*, redact: bool = True, include_run_id: bool = True) -> Callable[[Any, str, MutableMapping[str, Any]], MutableMapping[str, Any]]`
+  A ``structlog`` processor that adds `log_context` fields (and the genai ``run_id``).
 - `python_wrap.subscribe`: `subscribe(listener: Listener) -> Callable[[], None]`
   Register ``listener`` to receive every `Event`.
 - `python_wrap.suppress`: `suppress(*exceptions: Any, logger: LoggerLike = None) -> Any`
@@ -4737,6 +4751,8 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   What a `CacheGuard` has seen.
 - `python_wrap.adapters.GuardedAnthropic`: `GuardedAnthropic(client: Any, **options: Any)`
   The proxy `guard_anthropic` returns; see `GuardedClient` for the layers.
+- `python_wrap.adapters.GuardedBedrock`: `GuardedBedrock(client: Any, **options: Any)`
+  The proxy `guard_bedrock` returns; see `GuardedClient` for the layers.
 - `python_wrap.adapters.GuardedChatModel`: `GuardedChatModel(model: Any, *, _shared: GuardedChatModel | None = None, **options: Any)`
   The wrapper `guard_chat_model` returns.
 - `python_wrap.adapters.GuardedClient`: `GuardedClient(client: Any, *, system: str, budget: Budget | None = None, limiter: TokenRateLimiter | None = None, policy: Callable[[Callable[..., Any]], Callable[..., Any]] | None = None, attempts: int = 4, retry: Mapping[str, Any] | None = None, owns_retries: bool = True, trace: bool | Mapping[str, Any] = False, cache_guard: CacheGuard | None = None, read_headers: bool = True, first_token: float | None = None, chunk_gap: float | None = None, total: float | None = None, is_async: bool | None = None, limiter_key: Callable[[Mapping[str, Any]], str] | None = None)`
@@ -4759,6 +4775,8 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   A tool call assembled from stream events.
 - `python_wrap.adapters.guard_anthropic`: `guard_anthropic(client: Any, *, budget: Budget | None = None, limiter: TokenRateLimiter | None = None, policy: Callable[[Callable[..., Any]], Callable[..., Any]] | None = None, attempts: int = 4, retry: Mapping[str, Any] | None = None, owns_retries: bool = True, trace: bool | Mapping[str, Any] = False, cache_guard: CacheGuard | None = None, read_headers: bool = True, first_token: float | None = None, chunk_gap: float | None = None, total: float | None = None, is_async: bool | None = None, limiter_key: Callable[[Mapping[str, Any]], str] | None = None) -> GuardedAnthropic`
   Wrap an Anthropic SDK client so every call is retried, budgeted and rate limited once.
+- `python_wrap.adapters.guard_bedrock`: `guard_bedrock(client: Any, *, budget: Budget | None = None, limiter: TokenRateLimiter | None = None, policy: Callable[[Callable[..., Any]], Callable[..., Any]] | None = None, attempts: int = 4, retry: Mapping[str, Any] | None = None, owns_retries: bool = True, trace: bool | Mapping[str, Any] = False, cache_guard: CacheGuard | None = None, first_token: float | None = None, chunk_gap: float | None = None, total: float | None = None, limiter_key: Callable[[Mapping[str, Any]], str] | None = None) -> GuardedBedrock`
+  Wrap a ``bedrock-runtime`` client so every call is retried, budgeted and rate limited once.
 - `python_wrap.adapters.guard_chat_model`: `guard_chat_model(model: Any, *, budget: Budget | None = None, limiter: TokenRateLimiter | None = None, policy: Callable[[Callable[..., Any]], Callable[..., Any]] | None = None, attempts: int = 4, retry: Mapping[str, Any] | None = None, trace: bool | Mapping[str, Any] = False, first_token: float | None = None, chunk_gap: float | None = None, total: float | None = None) -> GuardedChatModel`
   Wrap a LangChain chat model so each call is retried, budgeted and limited once.
 - `python_wrap.adapters.guard_embeddings`: `guard_embeddings(model: Any, *, budget: Budget | None = None, limiter: TokenRateLimiter | None = None, policy: Callable[[Callable[..., Any]], Callable[..., Any]] | None = None, attempts: int = 4, retry: Mapping[str, Any] | None = None) -> GuardedEmbeddings`
@@ -4943,6 +4961,8 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   A durable (SQLite) list of failed items with a ``replay`` helper.
 - `python_wrap.deadletter.ReplayResult`: `ReplayResult(succeeded: int, failed: int, skipped: int)`
   Outcome of `DeadLetterStore.replay`: entries replayed, still failing, or skipped.
+- `python_wrap.deadletter.dlq_cli`: `dlq_cli(argv: Sequence[str] | None = None) -> int`
+  ``python -m python_wrap dlq {list,inspect,replay,purge} DB ...``; returns the exit status.
 - `python_wrap.deadline.check`: `check() -> None`
   Raise `TimeoutExpired` if the current deadline has passed; otherwise do nothing.
 - `python_wrap.deadline.remaining`: `remaining() -> float | None`
@@ -4969,6 +4989,8 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Walk a decorated function's ``__wrapped__`` chain and lint the layers found.
 - `python_wrap.doctor.explain`: `explain(target: Any, *, idempotent: bool = True, multiprocess: bool = False) -> Report`
   Describe a `Policy` (or a decorated function) and lint its configuration.
+- `python_wrap.doctor.init_policies_toml`: `init_policies_toml(profile: str = 'web') -> str`
+  A starter ``[tool.python-wrap.policies]`` snippet for ``pyproject.toml``.
 - `python_wrap.doctor.main`: `main(argv: Sequence[str] | None = None) -> int`
   ``python -m python_wrap doctor TARGET...``: print reports; exit 1 on any error.
 - `python_wrap.doctor.reports_to_sarif`: `reports_to_sarif(reports: Sequence[Report]) -> dict[str, Any]`
@@ -5037,6 +5059,22 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Decorate a function that calls an LLM; publish a ``genai.llm_call`` event per call.
 - `python_wrap.genai.traced_tool`: `traced_tool(name: str | None = None, *, capture_content: bool | None = None, redactor: Redactor | None = None, tape: AuditTape | None = None) -> Callable[[Callable[P, R]], Callable[P, R]]`
   Decorate a tool function; publish a ``genai.tool_call`` event per call.
+- `python_wrap.grpc`
+  gRPC integration: status classification plus duck-typed client and server interceptors.
+- `python_wrap.grpc.AsyncGrpcClientInterceptor`: `AsyncGrpcClientInterceptor(*, max_attempts: int = 3, delay: float = 0.2, backoff: float = 2.0, max_delay: float = 10.0, jitter: float | str = 'equal', codes: Iterable[str] = frozenset({'ABORTED', 'DEADLINE_EXCEEDED', 'RESOURCE_EXHAUSTED', 'UNAVAILABLE'}), idempotent_methods: Iterable[str] | None = None, breaker: CircuitBreaker | None = None, bulkhead: Bulkhead | None = None, propagate: bool = True)`
+  ``grpc.aio`` unary-unary client interceptor with the same options.
+- `python_wrap.grpc.AsyncGrpcServerInterceptor`: `AsyncGrpcServerInterceptor(*, bulkhead: Bulkhead | None = None, shutdown: Any = None, trust_deadline: bool = False)`
+  ``grpc.aio`` server interceptor with the same options.
+- `python_wrap.grpc.GrpcClientInterceptor`: `GrpcClientInterceptor(*, max_attempts: int = 3, delay: float = 0.2, backoff: float = 2.0, max_delay: float = 10.0, jitter: float | str = 'equal', codes: Iterable[str] = frozenset({'ABORTED', 'DEADLINE_EXCEEDED', 'RESOURCE_EXHAUSTED', 'UNAVAILABLE'}), idempotent_methods: Iterable[str] | None = None, breaker: CircuitBreaker | None = None, bulkhead: Bulkhead | None = None, propagate: bool = True)`
+  Sync unary-unary client interceptor: retry, breaker, bulkhead, deadline propagation.
+- `python_wrap.grpc.GrpcServerInterceptor`: `GrpcServerInterceptor(*, bulkhead: Bulkhead | None = None, shutdown: Any = None, trust_deadline: bool = False)`
+  Sync server interceptor: binds propagated context, bulkhead, drain refusal.
+- `python_wrap.grpc.RETRYABLE_STATUS_CODES`
+  Constant: frozenset({'ABORTED', 'DEADLINE_EXCEEDED', 'RESOURCE_EXHAUSTED', 'UNAVAILABLE'})
+- `python_wrap.grpc.grpc_status_code`: `grpc_status_code(exc: BaseException) -> str | None`
+  The status name (``"UNAVAILABLE"``...) of an ``RpcError``-shaped object, or `None`.
+- `python_wrap.grpc.grpc_transient`: `grpc_transient(exc: BaseException, *, codes: Iterable[str] = frozenset({'ABORTED', 'DEADLINE_EXCEEDED', 'RESOURCE_EXHAUSTED', 'UNAVAILABLE'})) -> bool`
+  True if ``exc`` carries one of the retryable status ``codes``.
 - `python_wrap.hedging`
   Hedged requests: `hedge` starts a backup attempt when the first one is slow.
 - `python_wrap.http`
@@ -5093,7 +5131,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   The outcome for one registered item.
 - `python_wrap.llm`
   Wrappers for LLM calls: classified retries, spend budgets, token rate limits, model fallback chains, streaming timeouts and a response cache.
-- `python_wrap.llm.Budget`: `Budget(*, tokens: int | None = None, usd: float | None = None, per: Scope = 'total', key: Callable[..., Hashable] | None = None, period: float | None = None, prices: Prices | None = None, model: str | None = None, usage: UsageReader | None = None, name: str = 'budget', backend: BudgetBackend | None = None)`
+- `python_wrap.llm.Budget`: `Budget(*, tokens: int | None = None, usd: float | None = None, per: Scope = 'total', key: Callable[..., Hashable] | None = None, period: float | None = None, prices: Prices | None = None, model: str | None = None, usage: UsageReader | None = None, name: str = 'budget', backend: BudgetBackend | None = None, shadow: bool = False, soft_ratio: float | None = None, on_soft_limit: Callable[[str, Spend], None] | None = None)`
   A token and/or dollar limit for LLM calls; use it as a decorator.
 - `python_wrap.llm.BudgetBackend`
   Type alias: python_wrap.llm.BudgetBackend
@@ -5111,7 +5149,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   A tokens-per-minute limit for LLM calls; build it with `token_rate_limit`.
 - `python_wrap.llm.Usage`: `Usage(input_tokens: int = 0, output_tokens: int = 0, model: str | None = None)`
   Tokens one LLM call used.
-- `python_wrap.llm.budget`: `budget(*, tokens: int | None = None, usd: float | None = None, per: Scope = 'total', key: Callable[..., Hashable] | None = None, period: float | None = None, prices: Prices | None = None, model: str | None = None, usage: UsageReader | None = None, name: str = 'budget', backend: BudgetBackend | None = None) -> Budget`
+- `python_wrap.llm.budget`: `budget(*, tokens: int | None = None, usd: float | None = None, per: Scope = 'total', key: Callable[..., Hashable] | None = None, period: float | None = None, prices: Prices | None = None, model: str | None = None, usage: UsageReader | None = None, name: str = 'budget', backend: BudgetBackend | None = None, shadow: bool = False, soft_ratio: float | None = None, on_soft_limit: Callable[[str, Spend], None] | None = None) -> Budget`
   Build a `Budget`; ``@budget(tokens=50_000, per="key", key=...)`` decorates directly.
 - `python_wrap.llm.default_prices`: `default_prices() -> PriceTable`
   The registered process-wide default prices (empty until `register_prices`).
@@ -5119,9 +5157,11 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   A dependency-free token estimate for a request: about four characters per token.
 - `python_wrap.llm.fallback_models`: `fallback_models(models: Sequence[Callable[..., Any]] | None = None, /, *, backups: Sequence[Callable[..., Any]] = (), names: Sequence[str] | None = None, on: ExceptionTypes | Callable[[BaseException], bool] | None = None, breaker: bool | Mapping[str, CircuitBreaker] = True, cached_answer: bool | Any = False, name: str | None = None) -> Any`
   Try LLM calls in order until one succeeds: a model fallback chain.
+- `python_wrap.llm.is_context_overflow`: `is_context_overflow(exc: BaseException) -> bool`
+  True when ``exc`` says the prompt (or prompt plus ``max_tokens``) does not fit.
 - `python_wrap.llm.llm_cache`: `llm_cache(*, ttl: float | None = 3600.0, store: Any = None, maxsize: int = 1024, key: Callable[..., Hashable] | None = None, ignore: Sequence[str] = ('stream', 'timeout', 'extra_headers', 'user', 'metadata', 'request_id'), similarity: Callable[[str], Sequence[float]] | None = None, threshold: float = 0.95) -> _Decorator[..., Any]`
   Cache LLM responses keyed on the request: model, messages or prompt, and params.
-- `python_wrap.llm.llm_retry`: `llm_retry(*, max_attempts: int = 4, delay: float = 1.0, max_delay: float = 60.0, jitter: float = 0.5, max_time: float | None = None, budget: RetryBudget | None = None, retry_if: Callable[[BaseException], bool] | None = None, owns_retries: bool = False, client: Any = None) -> _Decorator[..., Any]`
+- `python_wrap.llm.llm_retry`: `llm_retry(*, max_attempts: int = 4, delay: float = 1.0, max_delay: float = 60.0, jitter: float = 0.5, max_time: float | None = None, budget: RetryBudget | None = None, retry_if: Callable[[BaseException], bool] | None = None, owns_retries: bool = False, client: Any = None, on_context_overflow: Callable[[tuple[Any, ...], dict[str, Any]], tuple[tuple[Any, ...], dict[str, Any]]] | None = None) -> _Decorator[..., Any]`
   A `retry` configured for LLM APIs.
 - `python_wrap.llm.llm_retry_after`: `llm_retry_after(exc: Any) -> float | None`
   The wait an LLM provider asked for, for ``retry(delay_from=...)``.
@@ -5273,7 +5313,7 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Type alias: python_wrap.policies.PolicySource
 - `python_wrap.policies.RedisSource`: `RedisSource(client: Any, key: str = 'python-wrap:policies')`
   One Redis string key holding the JSON mapping, shared by every replica.
-- `python_wrap.policies.Watch`: `Watch(registry: PolicyRegistry, source: PolicySource, interval: float, *, strict: bool = True, jitter: float = 0)`
+- `python_wrap.policies.Watch`: `Watch(registry: PolicyRegistry, source: PolicySource, interval: float, *, strict: bool = True, jitter: float = 0, on_error: Callable[[Exception], None] | None = None)`
   A running `PolicyRegistry.watch`; ``stop()`` ends it.
 - `python_wrap.policy.ROLES`
   Constant: ('observe', 'validate', 'fallback', 'cache', 'limiter', 'bulkhead', 'breaker', 'retry', 'timeout', 'guard')
@@ -5339,6 +5379,8 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Redact secrets from log arguments, audit payloads and nested data structures.
 - `python_wrap.redaction.segments`: `segments(name: str) -> tuple[str, ...]`
   Split a name into lowercase word segments.
+- `python_wrap.shadow`
+  Shadow traffic: run a candidate beside the primary and report differences.
 - `python_wrap.shared`
   Redis coordination backends for circuit breakers and bulkheads.
 - `python_wrap.shared.AsyncRedisRetryBudget`: `AsyncRedisRetryBudget(client: Any, name: str, *, prefix: str = 'python-wrap:budget:', on_backend_error: str | None = None, retry_backend_after: float = 1.0, flush_interval: float = 1.0, flush_every: int = 1000)`
@@ -5407,11 +5449,11 @@ Every public name: `python_wrap.__all__` first, then names public only in a subm
   Server-side web helpers: Idempotency-Key middleware and rate-limit responses.
 - `python_wrap.web.IdempotencyMiddleware`: `IdempotencyMiddleware(app: Any, *, store: Any = None, backend: Any = None, ttl: float | str = '1d', lease_ttl: float | str = 60, methods: Iterable[str] = ('POST', 'PATCH'), header: str = 'Idempotency-Key', required: bool = False, scope: Callable[[Any], str] | None = None, max_body: int = 1000000)`
   Pure ASGI middleware giving unsafe HTTP methods Idempotency-Key semantics.
-- `python_wrap.web.ResilienceMiddleware`: `ResilienceMiddleware(app: Any, *, bulkhead: Any = None, drain: bool | Any = False, timeout: float | None = None, trust_deadline: bool = False, echo_request_id: bool = True, expose_errors: bool = True)`
+- `python_wrap.web.ResilienceMiddleware`: `ResilienceMiddleware(app: Any, *, bulkhead: Any = None, drain: bool | Any = False, timeout: float | None = None, trust_deadline: bool = False, echo_request_id: bool = True, expose_errors: bool = True, priority: Callable[[Any], str] | None = None)`
   ASGI middleware: request context, deadline, load shedding, drain and error mapping.
 - `python_wrap.web.WsgiIdempotencyMiddleware`: `WsgiIdempotencyMiddleware(app: Any, *, store: Any = None, backend: Any = None, ttl: float | str = '1d', lease_ttl: float | str = 60, methods: Iterable[str] = ('POST', 'PATCH'), header: str = 'Idempotency-Key', required: bool = False, scope: Callable[[Any], str] | None = None, max_body: int = 1000000)`
   WSGI counterpart of `IdempotencyMiddleware` with identical semantics.
-- `python_wrap.web.WsgiResilienceMiddleware`: `WsgiResilienceMiddleware(app: Any, *, bulkhead: Any = None, drain: bool | Any = False, timeout: float | None = None, trust_deadline: bool = False, echo_request_id: bool = True, expose_errors: bool = True)`
+- `python_wrap.web.WsgiResilienceMiddleware`: `WsgiResilienceMiddleware(app: Any, *, bulkhead: Any = None, drain: bool | Any = False, timeout: float | None = None, trust_deadline: bool = False, echo_request_id: bool = True, expose_errors: bool = True, priority: Callable[[Any], str] | None = None)`
   WSGI counterpart of `ResilienceMiddleware` with the same options and semantics.
 - `python_wrap.web.django_response`: `django_response(exc: BaseException) -> Any`
   Build a Django ``HttpResponse`` for a handled exception (lazy ``django.http``).

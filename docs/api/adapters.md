@@ -9,3 +9,5 @@
 ::: python_wrap.adapters.google_genai
 
 ::: python_wrap.adapters._sdk
+
+::: python_wrap.adapters.bedrock

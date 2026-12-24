@@ -298,6 +298,8 @@ nav:
           - Django: api/django.md
           - Celery: api/celery.md
           - Web helpers: api/web.md
+          - gRPC: api/grpc.md
+      - Shadow traffic: api/shadow.md
       - Testing helpers: api/testing.md
       - Chaos: api/chaos.md
       - LLM testing: api/llm_testing.md
@@ -312,6 +314,7 @@ nav:
   - Project:
       - Performance: project/performance.md
       - Limitations: project/limitations.md
+      - Comparison: project/comparison.md
       - Migrating to 0.2: project/migration.md
       - Migrating to 0.3: project/migration-0.3.md
       - API stability: project/stability.md
